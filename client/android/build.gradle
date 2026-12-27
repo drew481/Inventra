@@ -1,0 +1,51 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+// Repositorios: se usan espejos accesibles desde la red local antes de los repositorios oficiales.
+
+buildscript {
+    repositories {
+        maven { url 'https://mirrors.cloud.tencent.com/nexus/repository/maven-public/' }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.7.2'
+    }
+}
+
+apply from: "variables.gradle"
+
+allprojects {
+    repositories {
+        /* Repositorio local con dos jars de lint (intellij-core y kotlin-compiler) que los espejos
+           externos no alcanzaban a entregar por la red lenta de este equipo. Si compilas en otra red
+           puedes borrar la carpeta local-m2 y esta línea. */
+        maven { url = rootProject.file('local-m2') }
+        maven { url 'https://mirrors.cloud.tencent.com/nexus/repository/maven-public/' }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        google()
+        mavenCentral()
+    }
+}
+
+/* El proyecto se compila con JDK 17 (el instalado en el equipo). Las librerías de Capacitor 7
+   declaran Java 21, pero su código es compatible con Java 17; se unifica el nivel de lenguaje. */
+subprojects {
+    afterEvaluate { project ->
+        if (project.hasProperty('android')) {
+            project.android {
+                buildToolsVersion '35.0.1'
+                compileOptions {
+                    sourceCompatibility JavaVersion.VERSION_17
+                    targetCompatibility JavaVersion.VERSION_17
+                }
+            }
+        }
+    }
+}
+
+task clean(type: Delete) {
+    delete rootProject.buildDir
+}

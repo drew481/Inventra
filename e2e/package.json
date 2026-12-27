@@ -1,0 +1,14 @@
+{
+  "name": "inventra-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pruebas de extremo a extremo de Inventra con Chrome real (Playwright)",
+  "scripts": {
+    "test:flows": "node full.mjs",
+    "test:pwa": "node pwa.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}

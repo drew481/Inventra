@@ -1,0 +1,12 @@
+◇ injected env (10) from .env // tip: ⌘ multiple files { path: ['.env.local', '.env'] }
+[db] Datos de demostración cargados: 26 productos, 135 movimientos.
+[db] Administrador inicial creado: admin@inventra.local
+
+  Inventra · servidor de inventario
+  ---------------------------------
+  Local:       http://localhost:3001
+  Red local:   http://192.168.1.103:3001
+  Base datos:  C:\Users\Andrew Ralph\Documents\Default Project\server\data\inventra.db
+  Demo:        activada (SEED_DEMO=true)
+  Admin:       admin@inventra.local (si la base es nueva)
+
