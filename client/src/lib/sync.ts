@@ -4,7 +4,7 @@ import type {
   Movement,
   MovementType,
   Product,
-  Session,
+  StaffSession,
   SyncResult,
   TopProductSummary,
 } from '../types';
@@ -40,6 +40,8 @@ interface ServerProduct {
   category: string;
   purpose: string;
   unit: string;
+  contentQuantity?: number;
+  contentUnit?: string;
   price: number;
   stock: number;
   minStock: number;
@@ -64,6 +66,10 @@ interface ServerMovement {
   createdBy: string;
   createdByName: string;
   deviceId: string;
+  cancelledAt?: string | null;
+  cancelledBy?: string;
+  cancelledByName?: string;
+  cancelReason?: string;
 }
 
 interface ServerActivity {
@@ -88,6 +94,7 @@ interface SyncResponse {
   activities: ServerActivity[];
   acceptedMovementIds: string[];
   rejectedMovements: Array<{ id: string; code: string; message: string }>;
+  rejectedCancellations?: Array<{ id: string; code: string; message: string }>;
   acceptedProductIds: string[];
 }
 
@@ -107,6 +114,8 @@ function serverProductToLocal(p: ServerProduct): Product {
     category: p.category,
     purpose: p.purpose,
     unit: p.unit,
+    contentQuantity: roundQty(Number(p.contentQuantity || 0)),
+    contentUnit: p.contentUnit || '',
     price: Number(p.price),
     stock: roundQty(Number(p.stock)),
     minStock: Number(p.minStock),
@@ -135,6 +144,10 @@ function serverMovementToLocal(m: ServerMovement): Movement {
     createdBy: m.createdBy || '',
     createdByName: m.createdByName || '',
     deviceId: m.deviceId || '',
+    cancelledAt: m.cancelledAt || null,
+    cancelledBy: m.cancelledBy || '',
+    cancelledByName: m.cancelledByName || '',
+    cancelReason: m.cancelReason || '',
     pending: false,
     isDemo: false,
   };
@@ -157,11 +170,9 @@ function serverActivityToLocal(a: ServerActivity): Activity {
 
 /**
  * Envía los cambios locales pendientes al servidor y descarga las novedades.
- * Requiere una sesión de administrador con token válido.
+ * Requiere una sesión del personal (administrador o trabajador) con token válido.
  */
-export async function syncAdmin(
-  session: Extract<Session, { role: 'admin' }>,
-): Promise<SyncResult> {
+export async function syncAdmin(session: StaffSession): Promise<SyncResult> {
   if (!session.token) {
     throw new SessionExpiredError(
       'Inicia sesión con conexión a internet para sincronizar. Mientras tanto puedes seguir trabajando sin conexión.',
@@ -196,6 +207,8 @@ export async function syncAdmin(
       category: p.category,
       purpose: p.purpose,
       unit: p.unit,
+      contentQuantity: p.contentQuantity ?? 0,
+      contentUnit: p.contentUnit ?? '',
       price: p.price,
       minStock: p.minStock,
       active: p.active,
@@ -215,6 +228,10 @@ export async function syncAdmin(
       createdBy: m.createdBy,
       createdByName: m.createdByName,
       deviceId: m.deviceId,
+      cancelledAt: m.cancelledAt || null,
+      cancelledBy: m.cancelledBy || '',
+      cancelledByName: m.cancelledByName || '',
+      cancelReason: m.cancelReason || '',
     })),
     activities: pendingActivities.map((a) => ({
       id: a.id,
@@ -283,6 +300,36 @@ export async function syncAdmin(
         }
         await db.movements.delete(rejected.id);
         await db.activities.delete(`mov-${rejected.id}`);
+        await db.activities.delete(`cancel-${rejected.id}`);
+      }
+
+      /* 1b. Anulaciones rechazadas por el servidor: deshacer la anulación local */
+      for (const rejected of data.rejectedCancellations ?? []) {
+        const localMovement = pendingMovementsById.get(rejected.id) ?? (await db.movements.get(rejected.id));
+        if (!localMovement) continue;
+        const restored: Movement = {
+          ...localMovement,
+          cancelledAt: null,
+          cancelledBy: '',
+          cancelledByName: '',
+          cancelReason: '',
+          pending: false,
+        };
+        const productName = localMovement.productName || productNameById.get(localMovement.productId) || 'Producto';
+        const unit = unitById.get(localMovement.productId) || '';
+        const verb = localMovement.type === 'entrada' ? 'entrada' : localMovement.type === 'salida' ? 'salida' : 'baja';
+        const message = `No se pudo anular una ${verb} de ${formatQtyText(localMovement.quantity)} ${unit} de "${productName}": ${rejected.message}`.replace(/\s+/g, ' ').trim();
+        alertMessages.push(message);
+        await db.alerts.add({ createdAt: syncedAt, message, code: rejected.code });
+
+        // Revertir el efecto local de la anulación (la copia canónica del servidor, si viene, se aplica después).
+        const localProduct = await db.products.get(localMovement.productId);
+        if (localProduct) {
+          const revertedStock = Math.max(0, roundQty(localProduct.stock + Number(localMovement.delta || 0)));
+          await db.products.put({ ...localProduct, stock: revertedStock });
+        }
+        await db.movements.put(restored);
+        await db.activities.delete(`cancel-${rejected.id}`);
       }
 
       /* 2. Aplicar productos canónicos del servidor.
@@ -414,10 +461,12 @@ export async function syncAdmin(
   const totalPushed = pendingProducts.length + pendingMovements.length + pendingActivities.length;
   const acceptedOwnMovements = data.acceptedMovementIds.length;
   const rejectedCount = data.rejectedMovements.length;
+  const rejectedCancellationCount = (data.rejectedCancellations ?? []).length;
+  const rejectedTotal = rejectedCount + rejectedCancellationCount;
 
   let message: string;
-  if (rejectedCount > 0) {
-    message = `Sincronización completada con ${rejectedCount} ${rejectedCount === 1 ? 'movimiento rechazado' : 'movimientos rechazados'} por conflictos de stock o catálogo. Revisa las alertas.`;
+  if (rejectedTotal > 0) {
+    message = `Sincronización completada con ${rejectedTotal} ${rejectedTotal === 1 ? 'conflicto' : 'conflictos'} de stock o catálogo. Revisa las alertas.`;
   } else if (totalPushed > 0) {
     message = `Sincronización completada: ${totalPushed} ${totalPushed === 1 ? 'cambio enviado' : 'cambios enviados'} y ${data.products.length} ${data.products.length === 1 ? 'producto recibido' : 'productos recibidos'}.`;
   } else {
@@ -438,6 +487,7 @@ export async function syncAdmin(
       movements: pendingMovements.length,
       acceptedMovements: acceptedOwnMovements,
       rejectedMovements: rejectedCount,
+      rejectedCancellations: rejectedCancellationCount,
       activities: pendingActivities.length,
     },
     alerts: alertMessages,
@@ -531,4 +581,10 @@ export async function syncPublicCatalog(): Promise<SyncResult> {
 /** Búsqueda auxiliar para alertas/limpieza: normaliza el texto de un producto. */
 export function searchKey(value: string): string {
   return normalizeText(value);
+}
+
+function formatQtyText(value: number): string {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '0';
+  return String(roundQty(num)).replace('.', ',');
 }

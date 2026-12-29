@@ -15,7 +15,7 @@ export async function launch() {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
     locale: 'es-ES',
-    acceptDownloads: false,
+    acceptDownloads: true,
   });
   const page = await context.newPage();
   const problems = [];

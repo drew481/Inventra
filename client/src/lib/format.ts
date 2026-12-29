@@ -12,6 +12,17 @@ export function formatUnitQty(value: number | string | null | undefined, unit: s
   return `${formatQty(value)} ${unit}`;
 }
 
+/** Devuelve "500 ml" o "1,5 L" si el producto tiene contenido registrado; si no, "". */
+export function formatContent(
+  product: { contentQuantity?: number | null; contentUnit?: string | null } | null | undefined,
+): string {
+  if (!product) return '';
+  const qty = Number(product.contentQuantity || 0);
+  const unit = (product.contentUnit || '').trim();
+  if (!Number.isFinite(qty) || qty <= 0 || !unit) return '';
+  return `${formatQty(qty)} ${unit}`;
+}
+
 export function getCurrencyInfo(code: string) {
   return CURRENCIES.find((item) => item.code === code) ?? CURRENCIES[0];
 }

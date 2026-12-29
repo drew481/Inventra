@@ -12,12 +12,14 @@ import type { Product, ProductInput } from '../types';
 import { useApp } from '../context/AppContext';
 import {
   CATEGORIES,
+  CONTENT_UNITS,
+  CONTENT_UNIT_LABELS,
   PURPOSES,
   UNITS,
   UNIT_LABELS,
   isDiscreteUnit,
 } from '../lib/catalog';
-import { formatQty, parseDecimalInput } from '../lib/format';
+import { formatContent, formatQty, parseDecimalInput } from '../lib/format';
 import {
   getAllCategories,
   suggestNextCode,
@@ -46,6 +48,10 @@ export function ProductFormModal({ product, products, onClose }: ProductFormModa
   const [category, setCategory] = useState(product?.category ?? '');
   const [purpose, setPurpose] = useState(product?.purpose ?? 'Venta');
   const [unit, setUnit] = useState(product?.unit ?? 'Unidad');
+  const [contentQuantity, setContentQuantity] = useState(
+    product && product.contentQuantity > 0 ? String(product.contentQuantity).replace('.', ',') : '',
+  );
+  const [contentUnit, setContentUnit] = useState(product?.contentUnit || 'ml');
   const [price, setPrice] = useState(product ? String(product.price) : '');
   const [minStock, setMinStock] = useState(product ? String(product.minStock) : '5');
   const [initialStock, setInitialStock] = useState('0');
@@ -57,6 +63,11 @@ export function ProductFormModal({ product, products, onClose }: ProductFormModa
   const categories = getAllCategories(products, CATEGORIES);
   const discrete = isDiscreteUnit(unit);
   const decimalStepHint = discrete ? 'Cantidad entera' : 'Puedes usar decimales (ej. 2,5)';
+  const parsedContentPreview = contentQuantity.trim() === '' ? 0 : parseDecimalInput(contentQuantity);
+  const contentPreview =
+    parsedContentPreview && parsedContentPreview > 0
+      ? formatContent({ contentQuantity: parsedContentPreview, contentUnit })
+      : '';
 
   const handleClose = () => {
     if (saving || changingStatus) return;
@@ -65,10 +76,10 @@ export function ProductFormModal({ product, products, onClose }: ProductFormModa
 
   const requireActor = () => {
     if (!session || session.role !== 'admin') {
-      setError('Tu sesión de administrador no está disponible. Inicia sesión nuevamente.');
+      setError('Solo un administrador puede crear o editar productos. Inicia sesión como administrador.');
       return null;
     }
-    return { email: session.email, name: session.name };
+    return { email: session.email, name: session.name, role: session.role };
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -97,6 +108,11 @@ export function ProductFormModal({ product, products, onClose }: ProductFormModa
       }
       initialValue = parsedInitial;
     }
+    const contentValue = contentQuantity.trim() === '' ? 0 : parseDecimalInput(contentQuantity);
+    if (contentValue === null || contentValue < 0) {
+      setError('Ingresa una cantidad de contenido válida (mayor que cero) o déjala vacía.');
+      return;
+    }
 
     const input: ProductInput = {
       code,
@@ -105,6 +121,8 @@ export function ProductFormModal({ product, products, onClose }: ProductFormModa
       category,
       purpose,
       unit,
+      contentQuantity: contentValue,
+      contentUnit: contentValue > 0 ? contentUnit : '',
       price: priceValue,
       minStock: minValue,
       ...(isEdit ? {} : { initialStock: initialValue }),
@@ -350,6 +368,42 @@ export function ProductFormModal({ product, products, onClose }: ProductFormModa
               </option>
             ))}
           </select>
+        </div>
+
+        <div className="field">
+          <label htmlFor="product-content-quantity">
+            Contenido del envase <span className="optional">(opcional)</span>
+          </label>
+          <div className="content-input-row">
+            <input
+              id="product-content-quantity"
+              className="input"
+              inputMode="decimal"
+              value={contentQuantity}
+              onChange={(event) => setContentQuantity(event.target.value)}
+              placeholder="Ej. 500"
+              maxLength={12}
+              autoComplete="off"
+            />
+            <select
+              id="product-content-unit"
+              className="input"
+              value={contentUnit}
+              onChange={(event) => setContentUnit(event.target.value)}
+              aria-label="Unidad de contenido"
+            >
+              {CONTENT_UNITS.map((item) => (
+                <option key={item} value={item}>
+                  {CONTENT_UNIT_LABELS[item] ?? item}
+                </option>
+              ))}
+            </select>
+          </div>
+          <small className="field-hint">
+            {contentPreview
+              ? `Se mostrará como «${contentPreview}» por ${unit.toLowerCase()}.`
+              : '¿Cuánto trae cada envase? Ej.: detergente líquido de 500 ml, 120 ml, 160 ml o 1 L; café de 500 g. Déjalo vacío si no aplica.'}
+          </small>
         </div>
 
         <div className="field">

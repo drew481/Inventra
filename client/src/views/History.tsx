@@ -28,13 +28,19 @@ const ACTION_OPTIONS: ActivityAction[] = [
   'entrada',
   'salida',
   'baja',
+  'movimiento_cancelado',
   'producto_creado',
   'producto_editado',
   'producto_archivado',
   'producto_reactivado',
+  'usuario_creado',
+  'usuario_eliminado',
   'sesion_iniciada',
   'password_cambiado',
 ];
+
+// Los inicios de sesión solo los ve el administrador para monitorear la actividad del equipo.
+const ADMIN_ONLY_ACTIONS: ActivityAction[] = ['sesion_iniciada'];
 
 const PAGE_SIZE = 30;
 
@@ -54,11 +60,21 @@ function matchesDate(activity: Activity, from: string, to: string): boolean {
 }
 
 export function History() {
-  const { isAdmin, online, syncing, pendingCount, reauthRequired, syncNow, toast, logout } = useApp();
+  const { isAdmin, isStaff, online, syncing, pendingCount, reauthRequired, syncNow, toast, logout } = useApp();
 
-  const activities =
+  const allActivities =
     useLiveQuery(() => db.activities.orderBy('timestamp').reverse().toArray(), [], [] as Activity[]) ?? [];
   const pendingActivitiesCount = useLiveQuery(() => db.activities.filter((a) => a.pending === true).count(), [], 0) ?? 0;
+
+  const activities = useMemo(
+    () =>
+      isAdmin ? allActivities : allActivities.filter((activity) => !ADMIN_ONLY_ACTIONS.includes(activity.action)),
+    [allActivities, isAdmin],
+  );
+  const actionOptions = useMemo(
+    () => (isAdmin ? ACTION_OPTIONS : ACTION_OPTIONS.filter((item) => !ADMIN_ONLY_ACTIONS.includes(item))),
+    [isAdmin],
+  );
 
   const [search, setSearch] = useState('');
   const [action, setAction] = useState<'all' | ActivityAction>('all');
@@ -69,6 +85,12 @@ export function History() {
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
   }, [search, action, from, to]);
+
+  useEffect(() => {
+    if (!isAdmin && action !== 'all' && ADMIN_ONLY_ACTIONS.includes(action)) {
+      setAction('all');
+    }
+  }, [isAdmin, action]);
 
   const filtered = useMemo(() => {
     const needle = normalizeText(search);
@@ -110,15 +132,15 @@ export function History() {
     void syncNow();
   };
 
-  if (!isAdmin) {
+  if (!isStaff) {
     return (
       <div className="page">
         <div className="card empty-state">
           <span className="empty-icon">
             <HistoryIcon size={30} />
           </span>
-          <h3>Historial solo para administradores</h3>
-          <p>El registro de acciones está disponible al iniciar sesión como administrador.</p>
+          <h3>Historial del personal</h3>
+          <p>El registro de acciones está disponible al iniciar sesión como administrador o trabajador.</p>
         </div>
       </div>
     );
@@ -133,7 +155,7 @@ export function History() {
           <p className="eyebrow">Bitácora de acciones</p>
           <h2>Historial</h2>
           <p className="page-subtitle">
-            Cada entrada, salida, baja o cambio de producto queda registrado con fecha y hora.
+            Cada entrada, salida, baja, anulación o cambio queda registrado con fecha, hora y responsable.
           </p>
         </div>
         <div className="heading-actions">
@@ -210,7 +232,7 @@ export function History() {
                 onChange={(event) => setAction(event.target.value as 'all' | ActivityAction)}
               >
                 <option value="all">Todas las acciones</option>
-                {ACTION_OPTIONS.map((item) => (
+                {actionOptions.map((item) => (
                   <option key={item} value={item}>
                     {getActivityMeta(item).label}
                   </option>

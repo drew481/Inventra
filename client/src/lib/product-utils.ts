@@ -5,6 +5,7 @@ import type {
   ProductInput,
 } from '../types';
 import {
+  CONTENT_UNITS,
   PURPOSES,
   UNITS,
   isAvailableForSale,
@@ -12,7 +13,7 @@ import {
   isLowStock,
   roundQty,
 } from './catalog';
-import { normalizeCode, normalizeText } from './format';
+import { formatContent, normalizeCode, normalizeText } from './format';
 
 export type ProductTone = 'success' | 'warning' | 'danger' | 'neutral' | 'info';
 
@@ -36,6 +37,7 @@ export function createDefaultFilters(overrides: Partial<InventoryFilters> = {}):
     category: 'all',
     purpose: 'all',
     unit: 'all',
+    contentUnit: 'all',
     priceMin: '',
     priceMax: '',
     availability: 'all',
@@ -48,7 +50,15 @@ export function createDefaultFilters(overrides: Partial<InventoryFilters> = {}):
 function matchesSearch(product: Product, search: string): boolean {
   const needle = normalizeText(search);
   if (!needle) return true;
-  return normalizeText(product.name).includes(needle) || normalizeText(product.code).includes(needle);
+  const haystack = `${product.name} ${product.code} ${formatContent(product)}`;
+  return normalizeText(haystack).includes(needle);
+}
+
+function matchesContentUnit(product: Product, contentUnit: string): boolean {
+  if (!contentUnit || contentUnit === 'all') return true;
+  const hasContent = Number(product.contentQuantity || 0) > 0 && Boolean(product.contentUnit);
+  if (contentUnit === 'none') return !hasContent;
+  return hasContent && product.contentUnit === contentUnit;
 }
 
 function matchesAvailability(product: Product, availability: InventoryFilters['availability']): boolean {
@@ -106,6 +116,7 @@ export function filterAndSortProducts(products: Product[], filters: InventoryFil
       if (filters.category !== 'all' && product.category !== filters.category) return false;
       if (filters.purpose !== 'all' && product.purpose !== filters.purpose) return false;
       if (filters.unit !== 'all' && product.unit !== filters.unit) return false;
+      if (!matchesContentUnit(product, filters.contentUnit)) return false;
       if (!matchesSearch(product, filters.search)) return false;
       if (!matchesAvailability(product, filters.availability)) return false;
       if (safeMin !== null && product.price < safeMin) return false;
@@ -121,6 +132,7 @@ export function countActiveFilters(filters: InventoryFilters): number {
   if (filters.category !== 'all') count += 1;
   if (filters.purpose !== 'all') count += 1;
   if (filters.unit !== 'all') count += 1;
+  if (filters.contentUnit !== 'all') count += 1;
   if (filters.priceMin.trim() !== '') count += 1;
   if (filters.priceMax.trim() !== '') count += 1;
   if (filters.availability !== 'all') count += 1;
@@ -253,6 +265,20 @@ export function validateProductInput(
     if (discrete && !Number.isInteger(input.initialStock)) {
       return `El stock inicial debe ser un número entero porque la unidad es ${input.unit}.`;
     }
+  }
+  const contentQuantity = Number(input.contentQuantity || 0);
+  const contentUnit = (input.contentUnit || '').trim();
+  if (contentQuantity !== 0) {
+    if (!Number.isFinite(contentQuantity) || contentQuantity <= 0) {
+      return 'La cantidad de contenido debe ser un número mayor que cero.';
+    }
+    if (contentQuantity > 1e9) return 'La cantidad de contenido es demasiado grande.';
+    if (roundQty(contentQuantity) <= 0) return 'La cantidad de contenido es demasiado pequeña.';
+    if (!CONTENT_UNITS.includes(contentUnit)) {
+      return 'Selecciona una unidad de contenido válida (ml, L, g, kg, cm, m u oz).';
+    }
+  } else if (contentUnit) {
+    return 'Indica la cantidad de contenido o quita la unidad de contenido.';
   }
   if ((input.description || '').length > 600) return 'La descripción no puede superar los 600 caracteres.';
   return null;

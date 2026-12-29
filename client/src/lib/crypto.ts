@@ -1,4 +1,4 @@
-import type { Credential } from '../types';
+import type { Credential, StaffRole } from '../types';
 import {
   PBKDF2_ITERATIONS,
   base64ToBytes,
@@ -32,12 +32,13 @@ export function randomSalt(): Uint8Array {
   return salt;
 }
 
-export function createCredential(email: string, name: string, password: string): Credential {
+export function createCredential(email: string, name: string, password: string, role: StaffRole = 'worker'): Credential {
   const salt = randomSalt();
   const hash = pbkdf2Sha256(password, salt, PBKDF2_ITERATIONS);
   return {
     email,
     name,
+    role,
     passwordHash: bytesToBase64(hash),
     salt: bytesToBase64(salt),
     iterations: PBKDF2_ITERATIONS,

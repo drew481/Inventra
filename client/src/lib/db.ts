@@ -29,6 +29,31 @@ export class InventraDatabase extends Dexie {
       settings: 'key',
       alerts: '++id, createdAt',
     });
+    /* v2: contenido por producto, cancelación de movimientos y roles de usuario. */
+    this.version(2)
+      .stores({
+        products: 'id, &code, name, category, purpose, unit, contentUnit, updatedAt',
+        movements: 'id, productId, type, createdAt, cancelledAt',
+        activities: 'id, timestamp, action, productId',
+        credentials: 'email',
+        settings: 'key',
+        alerts: '++id, createdAt',
+      })
+      .upgrade(async (tx) => {
+        await tx.table('products').toCollection().modify((product: Product) => {
+          if (typeof product.contentQuantity !== 'number') product.contentQuantity = 0;
+          if (typeof product.contentUnit !== 'string') product.contentUnit = '';
+        });
+        await tx.table('movements').toCollection().modify((movement: Movement) => {
+          if (movement.cancelledAt === undefined) movement.cancelledAt = null;
+          if (typeof movement.cancelledBy !== 'string') movement.cancelledBy = '';
+          if (typeof movement.cancelledByName !== 'string') movement.cancelledByName = '';
+          if (typeof movement.cancelReason !== 'string') movement.cancelReason = '';
+        });
+        await tx.table('credentials').toCollection().modify((credential: Credential) => {
+          if (credential.role !== 'admin' && credential.role !== 'worker') credential.role = 'admin';
+        });
+      });
   }
 }
 
@@ -95,7 +120,7 @@ async function initialize(): Promise<void> {
 
   const seed = buildSeedData(new Date());
   const adminEmail = normalizeEmail(DEFAULT_ADMIN.email);
-  const credential = createCredential(adminEmail, DEFAULT_ADMIN.name, DEFAULT_ADMIN.password);
+  const credential = createCredential(adminEmail, DEFAULT_ADMIN.name, DEFAULT_ADMIN.password, 'admin');
 
   await db.transaction('rw', [db.products, db.movements, db.activities, db.credentials, db.settings, db.alerts], async () => {
     const existingProducts = await db.products.count();

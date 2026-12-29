@@ -11,6 +11,8 @@ export const PURPOSES = shared.PURPOSES as string[];
 export const UNITS = shared.UNITS as string[];
 export const DISCRETE_UNITS = shared.DISCRETE_UNITS as string[];
 export const UNIT_LABELS = shared.UNIT_LABELS as Record<string, string>;
+export const CONTENT_UNITS = shared.CONTENT_UNITS as string[];
+export const CONTENT_UNIT_LABELS = shared.CONTENT_UNIT_LABELS as Record<string, string>;
 export const MOVEMENT_REASONS = shared.MOVEMENT_REASONS as Record<'entrada' | 'salida' | 'baja', string[]>;
 export const CURRENCIES = shared.CURRENCIES as Array<{ code: string; label: string; locale: string }>;
 
@@ -44,6 +46,8 @@ export function computeTopProducts(
     category: string;
     purpose: string;
     unit: string;
+    contentQuantity?: number;
+    contentUnit?: string;
     price: number;
     stock: number;
     minStock: number;
@@ -54,6 +58,7 @@ export function computeTopProducts(
     type: string;
     quantity: number;
     delta?: number;
+    cancelledAt?: string | null;
   }>,
   limit = 5,
 ): TopProductSummary[] {
@@ -64,6 +69,7 @@ export function computeTopProducts(
   >();
 
   for (const movement of movements) {
+    if (movement.cancelledAt) continue;
     const product = productMap.get(movement.productId);
     if (!product || product.active === false) continue;
     const qty = Number(movement.quantity) || 0;
@@ -90,6 +96,8 @@ export function computeTopProducts(
       category: p.category,
       purpose: p.purpose,
       unit: p.unit,
+      contentQuantity: p.contentQuantity ?? 0,
+      contentUnit: p.contentUnit ?? '',
       price: p.price,
       stock: p.stock,
       minStock: p.minStock,

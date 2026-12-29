@@ -12,7 +12,7 @@ import { History } from './views/History';
 import { Settings } from './views/Settings';
 import { Welcome } from './views/Welcome';
 
-const ADMIN_PAGES: PageKey[] = ['panel', 'inventario', 'movimientos', 'historial', 'ajustes'];
+const STAFF_PAGES: PageKey[] = ['panel', 'inventario', 'movimientos', 'historial', 'ajustes'];
 const GUEST_PAGES: PageKey[] = ['panel', 'inventario', 'ajustes'];
 
 function SplashScreen() {
@@ -54,12 +54,12 @@ function ErrorScreen({ message }: { message: string }) {
 }
 
 function AppContent() {
-  const { ready, initError, session, isAdmin } = useApp();
+  const { ready, initError, session, isStaff } = useApp();
   const [page, setPage] = useState<PageKey>('panel');
   const [inventoryPreset, setInventoryPreset] = useState<ProductPreset | null>(null);
   const [movementProductId, setMovementProductId] = useState<string | null>(null);
 
-  /* Al cambiar de rol (admin ↔ consulta) o cerrar sesión, volver siempre al panel. */
+  /* Al cambiar de rol (administrador ↔ trabajador ↔ consulta) o cerrar sesión, volver siempre al panel. */
   const role = session?.role ?? 'none';
   useEffect(() => {
     setPage('panel');
@@ -69,9 +69,9 @@ function AppContent() {
 
   useEffect(() => {
     if (!session) return;
-    const allowed = isAdmin ? ADMIN_PAGES : GUEST_PAGES;
+    const allowed = isStaff ? STAFF_PAGES : GUEST_PAGES;
     if (!allowed.includes(page)) setPage('panel');
-  }, [session, isAdmin, page]);
+  }, [session, isStaff, page]);
 
   if (!ready) return <SplashScreen />;
   if (initError) return <ErrorScreen message={initError} />;
@@ -86,7 +86,7 @@ function AppContent() {
   }
 
   const navigate = (next: PageKey, params?: ProductPreset) => {
-    const allowed = isAdmin ? ADMIN_PAGES : GUEST_PAGES;
+    const allowed = isStaff ? STAFF_PAGES : GUEST_PAGES;
     const target = allowed.includes(next) ? next : 'panel';
     if (target === 'inventario' && params) setInventoryPreset(params);
     if (target === 'movimientos' && params?.productId) setMovementProductId(params.productId);
@@ -105,14 +105,14 @@ function AppContent() {
             onRegisterMovement={(productId) => navigate('movimientos', { productId })}
           />
         )}
-        {page === 'movimientos' && isAdmin && (
+        {page === 'movimientos' && isStaff && (
           <Movements
             presetProductId={movementProductId}
             onPresetHandled={() => setMovementProductId(null)}
             onNavigate={navigate}
           />
         )}
-        {page === 'historial' && isAdmin && <History />}
+        {page === 'historial' && isStaff && <History />}
         {page === 'ajustes' && <Settings />}
       </Layout>
       <ToastHost />

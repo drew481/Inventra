@@ -2,12 +2,17 @@ export type MovementType = 'entrada' | 'salida' | 'baja';
 
 export type ActivityAction =
   | MovementType
+  | 'movimiento_cancelado'
   | 'producto_creado'
   | 'producto_editado'
   | 'producto_archivado'
   | 'producto_reactivado'
   | 'sesion_iniciada'
-  | 'password_cambiado';
+  | 'password_cambiado'
+  | 'usuario_creado'
+  | 'usuario_eliminado';
+
+export type StaffRole = 'admin' | 'worker';
 
 export interface Product {
   id: string;
@@ -17,6 +22,10 @@ export interface Product {
   category: string;
   purpose: string;
   unit: string;
+  /** Cantidad de contenido por unidad de producto (ej. 500 ml). 0 = sin contenido. */
+  contentQuantity: number;
+  /** Unidad del contenido: ml, L, g, kg, cm, m, oz. Vacío si no aplica. */
+  contentUnit: string;
   price: number;
   stock: number;
   minStock: number;
@@ -43,6 +52,10 @@ export interface Movement {
   createdBy: string;
   createdByName: string;
   deviceId: string;
+  cancelledAt: string | null;
+  cancelledBy: string;
+  cancelledByName: string;
+  cancelReason: string;
   pending: boolean;
   isDemo?: boolean;
 }
@@ -63,6 +76,7 @@ export interface Activity {
 export interface Credential {
   email: string;
   name: string;
+  role: StaffRole;
   passwordHash: string;
   salt: string;
   iterations: number;
@@ -84,14 +98,28 @@ export interface AlertRow {
 export interface AdminUser {
   email: string;
   name: string;
-  role: 'admin';
+  role: StaffRole;
   token?: string;
 }
 
-export type Session =
-  | { role: 'admin'; email: string; name: string; token?: string; authMode: 'online' | 'offline' }
-  | { role: 'guest' }
-  | null;
+export interface StaffSession {
+  role: StaffRole;
+  email: string;
+  name: string;
+  token?: string;
+  authMode: 'online' | 'offline';
+}
+
+export type Session = StaffSession | { role: 'guest' } | null;
+
+export interface UserAccount {
+  id: string;
+  email: string;
+  name: string;
+  role: StaffRole;
+  createdAt?: string;
+  updatedAt?: string;
+}
 
 export interface TopProductSummary {
   productId: string;
@@ -100,6 +128,8 @@ export interface TopProductSummary {
   category: string;
   purpose: string;
   unit: string;
+  contentQuantity?: number;
+  contentUnit?: string;
   price: number;
   stock: number;
   minStock: number;
@@ -117,6 +147,8 @@ export interface ProductInput {
   category: string;
   purpose: string;
   unit: string;
+  contentQuantity?: number;
+  contentUnit?: string;
   price: number;
   minStock: number;
   initialStock?: number;
@@ -146,6 +178,7 @@ export interface InventoryFilters {
   category: string;
   purpose: string;
   unit: string;
+  contentUnit: string;
   priceMin: string;
   priceMax: string;
   availability: InventoryAvailability;
@@ -175,6 +208,7 @@ export interface SyncResult {
     movements: number;
     acceptedMovements: number;
     rejectedMovements: number;
+    rejectedCancellations?: number;
     activities: number;
   };
   alerts?: string[];

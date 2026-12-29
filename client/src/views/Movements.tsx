@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowDownToLine,
   ArrowUpFromLine,
+  Ban,
   ChevronDown,
   Clock,
   Info,
@@ -11,7 +12,9 @@ import {
   Package,
   PackagePlus,
   PackageX,
+  Search,
   ShieldCheck,
+  X,
   type LucideIcon,
 } from 'lucide-react';
 import type { Movement, MovementType, PageKey, Product, ProductPreset } from '../types';
@@ -25,16 +28,19 @@ import {
 } from '../lib/catalog';
 import { db } from '../lib/db';
 import {
+  formatContent,
   formatDateTime,
   formatMoney,
   formatQty,
   formatRelative,
+  normalizeText,
   parseDecimalInput,
   pluralize,
 } from '../lib/format';
 import { AppError, registerMovement } from '../lib/repo';
 import { getProductStatus } from '../lib/product-utils';
 import { ActivityGlyph } from '../components/ActivityMeta';
+import { CancelMovementModal } from '../components/CancelMovementModal';
 import { StatusBadge } from '../components/StatusBadge';
 
 interface MovementsProps {
@@ -78,7 +84,7 @@ const TYPE_CONFIG: Record<MovementType, TypeConfig> = {
 };
 
 export function Movements({ presetProductId, onPresetHandled, onNavigate }: MovementsProps) {
-  const { isAdmin, session, currency, toast, online } = useApp();
+  const { isAdmin, isStaff, session, currency, toast, online } = useApp();
   const money = (value: number) => formatMoney(value, currency);
 
   const productsResult = useLiveQuery(() => db.products.toArray(), [], undefined);
@@ -99,6 +105,9 @@ export function Movements({ presetProductId, onPresetHandled, onNavigate }: Move
   const [submitting, setSubmitting] = useState(false);
   const [successFlash, setSuccessFlash] = useState<string | null>(null);
   const [formPulse, setFormPulse] = useState(0);
+  const [cancelTargetId, setCancelTargetId] = useState<string | null>(null);
+  const [logSearch, setLogSearch] = useState('');
+  const [logVisible, setLogVisible] = useState(15);
   const quantityRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
@@ -133,10 +142,33 @@ export function Movements({ presetProductId, onPresetHandled, onNavigate }: Move
     return () => window.clearTimeout(timer);
   }, [successFlash]);
 
-  const recentMovements = useMemo(
-    () => [...movements].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 8),
+  const sortedMovements = useMemo(
+    () => [...movements].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     [movements],
   );
+  const recentMovements = useMemo(() => sortedMovements.slice(0, 8), [sortedMovements]);
+  const logMovements = useMemo(() => {
+    const needle = normalizeText(logSearch);
+    if (!needle) return sortedMovements;
+    return sortedMovements.filter((movement) =>
+      normalizeText(
+        [
+          movement.productName,
+          movement.productCode,
+          movement.reason,
+          movement.note,
+          movement.createdByName,
+          movement.type,
+          movement.cancelReason,
+        ].join(' '),
+      ).includes(needle),
+    );
+  }, [sortedMovements, logSearch]);
+  const cancelTarget = cancelTargetId ? movements.find((m) => m.id === cancelTargetId) ?? null : null;
+  const cancelTargetProduct = cancelTarget
+    ? products.find((p) => p.id === cancelTarget.productId) ?? null
+    : null;
+  const visibleLog = logMovements.slice(0, logVisible);
 
   const parsedQuantity = parseDecimalInput(quantity);
   const discrete = selected ? isDiscreteUnit(selected.unit) : false;
@@ -172,8 +204,8 @@ export function Movements({ presetProductId, onPresetHandled, onNavigate }: Move
     event.preventDefault();
     if (submitting) return;
     setError(null);
-    if (!session || session.role !== 'admin') {
-      setError('Tu sesión de administrador no está disponible. Inicia sesión nuevamente.');
+    if (!session || (session.role !== 'admin' && session.role !== 'worker')) {
+      setError('Tu sesión no está disponible. Inicia sesión nuevamente para registrar movimientos.');
       return;
     }
     if (!selected) {
@@ -233,15 +265,15 @@ export function Movements({ presetProductId, onPresetHandled, onNavigate }: Move
     }
   };
 
-  if (!isAdmin) {
+  if (!isStaff) {
     return (
       <div className="page">
         <div className="card empty-state">
           <span className="empty-icon">
             <ShieldCheck size={30} />
           </span>
-          <h3>Solo administradores</h3>
-          <p>El registro de entradas, salidas y bajas requiere una sesión de administrador.</p>
+          <h3>Acceso del personal</h3>
+          <p>El registro de entradas, salidas y bajas requiere una sesión de administrador o trabajador.</p>
         </div>
       </div>
     );
@@ -269,14 +301,20 @@ export function Movements({ presetProductId, onPresetHandled, onNavigate }: Move
             <PackagePlus size={30} />
           </span>
           <h3>No hay productos activos</h3>
-          <p>Crea un producto en el inventario para poder registrar entradas, salidas y bajas.</p>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => onNavigate('inventario', { newProduct: true })}
-          >
-            <PackagePlus size={17} /> Crear producto
-          </button>
+          <p>
+            {isAdmin
+              ? 'Crea un producto en el inventario para poder registrar entradas, salidas y bajas.'
+              : 'Pide a un administrador que cree o reactive productos para poder registrar movimientos.'}
+          </p>
+          {isAdmin && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => onNavigate('inventario', { newProduct: true })}
+            >
+              <PackagePlus size={17} /> Crear producto
+            </button>
+          )}
         </div>
       ) : (
         <div className="movements-grid">
@@ -494,6 +532,7 @@ export function Movements({ presetProductId, onPresetHandled, onNavigate }: Move
                       {selected.purpose}
                     </span>
                     <span className="tag tag-unit">{UNIT_LABELS[selected.unit] ?? selected.unit}</span>
+                    {formatContent(selected) && <span className="tag tag-unit">Contenido: {formatContent(selected)}</span>}
                     {status && <StatusBadge status={status} />}
                   </div>
                   <dl className="summary-stats">
@@ -561,18 +600,33 @@ export function Movements({ presetProductId, onPresetHandled, onNavigate }: Move
               ) : (
                 <div className="recent-movements-list">
                   {recentMovements.map((movement) => (
-                    <div className="recent-movement" key={movement.id}>
-                      <ActivityGlyph action={movement.type} size="sm" />
+                    <div
+                      className={`recent-movement ${movement.cancelledAt ? 'is-cancelled' : ''}`}
+                      key={movement.id}
+                    >
+                      <ActivityGlyph action={movement.cancelledAt ? 'movimiento_cancelado' : movement.type} size="sm" />
                       <div className="recent-movement-main">
                         <strong>
                           {movement.productName}
                           {movement.pending && <span className="pending-dot" title="Pendiente de sincronizar" />}
+                          {movement.cancelledAt && <span className="tag tag-cancelled">Anulada</span>}
                         </strong>
                         <span>
                           {movement.type === 'entrada' ? '+' : '−'}
                           {formatQty(movement.quantity)} {movement.productCode} · {movement.reason}
                         </span>
                       </div>
+                      {!movement.cancelledAt && (
+                        <button
+                          type="button"
+                          className="icon-btn soft icon-btn-sm"
+                          title="Anular movimiento"
+                          aria-label={`Anular ${movement.type} de ${movement.productName}`}
+                          onClick={() => setCancelTargetId(movement.id)}
+                        >
+                          <Ban size={15} />
+                        </button>
+                      )}
                       <time dateTime={movement.createdAt} title={formatDateTime(movement.createdAt)}>
                         {formatRelative(movement.createdAt)}
                       </time>
@@ -583,6 +637,166 @@ export function Movements({ presetProductId, onPresetHandled, onNavigate }: Move
             </section>
           </aside>
         </div>
+      )}
+
+      {movements.length > 0 && (
+        <section className="card movement-log-card" aria-label="Movimientos registrados">
+          <header className="card-head movement-log-head">
+            <div>
+              <h3>Movimientos registrados</h3>
+              <p>
+                Busca cualquier movimiento para revisarlo o anularlo. Las anulaciones revierten el stock y quedan en el
+                historial.
+              </p>
+            </div>
+            <div className="search-box movement-log-search">
+              <Search size={17} aria-hidden="true" />
+              <input
+                type="search"
+                className="search-input"
+                placeholder="Buscar producto, código, motivo o responsable…"
+                value={logSearch}
+                onChange={(event) => {
+                  setLogSearch(event.target.value);
+                  setLogVisible(15);
+                }}
+                aria-label="Buscar movimientos"
+              />
+              {logSearch && (
+                <button
+                  type="button"
+                  className="search-clear"
+                  onClick={() => setLogSearch('')}
+                  aria-label="Borrar búsqueda"
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+          </header>
+
+          {logMovements.length === 0 ? (
+            <div className="mini-empty">
+              <span className="mini-empty-icon tone-neutral">
+                <Search size={22} />
+              </span>
+              <strong>Sin resultados</strong>
+              <p>Ningún movimiento coincide con la búsqueda.</p>
+            </div>
+          ) : (
+            <>
+              <div className="table-scroll">
+                <table className="data-table movement-log-table">
+                  <thead>
+                    <tr>
+                      <th>Fecha</th>
+                      <th>Producto</th>
+                      <th>Tipo</th>
+                      <th className="num">Cantidad</th>
+                      <th>Motivo</th>
+                      <th>Responsable</th>
+                      <th>Estado</th>
+                      <th className="actions-col">Acción</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleLog.map((movement) => {
+                      const product = products.find((p) => p.id === movement.productId) ?? null;
+                      const unit = product?.unit ?? '';
+                      return (
+                        <tr key={movement.id} className={movement.cancelledAt ? 'row-cancelled' : undefined}>
+                          <td className="cell-nowrap">
+                            <span className="cell-date">{formatDateTime(movement.createdAt)}</span>
+                          </td>
+                          <td>
+                            <div className="cell-product-text">
+                              <strong>
+                                {movement.productName || product?.name || 'Producto'}
+                                {movement.pending && (
+                                  <span className="pending-dot" title="Pendiente de sincronizar" />
+                                )}
+                              </strong>
+                              <span className="cell-code">{movement.productCode || product?.code}</span>
+                            </div>
+                          </td>
+                          <td>
+                            <span className={`tag movement-type-tag type-${movement.type}`}>
+                              {TYPE_CONFIG[movement.type].label}
+                            </span>
+                          </td>
+                          <td className="num cell-nowrap">
+                            <strong className={movement.cancelledAt ? 'text-strike' : undefined}>
+                              {movement.type === 'entrada' ? '+' : '−'}
+                              {formatQty(movement.quantity)} {unit}
+                            </strong>
+                          </td>
+                          <td>
+                            <div className="cell-movement-reason">
+                              <span>{movement.reason}</span>
+                              {movement.note && <small>{movement.note}</small>}
+                            </div>
+                          </td>
+                          <td>
+                            <span className="cell-actor">{movement.createdByName || movement.createdBy || '—'}</span>
+                          </td>
+                          <td>
+                            {movement.cancelledAt ? (
+                              <span
+                                className="tag tag-cancelled"
+                                title={`Anulada el ${formatDateTime(movement.cancelledAt)}${
+                                  movement.cancelledByName ? ` por ${movement.cancelledByName}` : ''
+                                }${movement.cancelReason ? ` · ${movement.cancelReason}` : ''}`}
+                              >
+                                Anulada
+                              </span>
+                            ) : (
+                              <span className="tag tag-active">Vigente</span>
+                            )}
+                          </td>
+                          <td className="actions-col">
+                            {movement.cancelledAt ? (
+                              <span className="cell-cancel-meta" title={movement.cancelReason}>
+                                {movement.cancelledByName || '—'}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-ghost-danger btn-sm"
+                                onClick={() => setCancelTargetId(movement.id)}
+                              >
+                                <Ban size={15} /> Anular
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {visibleLog.length < logMovements.length && (
+                <div className="load-more-wrap">
+                  <button
+                    type="button"
+                    className="btn btn-secondary load-more-btn"
+                    onClick={() => setLogVisible((count) => count + 20)}
+                  >
+                    <ChevronDown size={17} /> Mostrar más ({logMovements.length - visibleLog.length} restantes)
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {cancelTarget && (
+        <CancelMovementModal
+          movement={cancelTarget}
+          product={cancelTargetProduct}
+          onClose={() => setCancelTargetId(null)}
+          onCancelled={() => setCancelTargetId(null)}
+        />
       )}
     </div>
   );

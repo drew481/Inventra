@@ -16,6 +16,20 @@ buildscript {
 
 apply from: "variables.gradle"
 
+/* El subproyecto generado capacitor-cordova-android-plugins declara su propio buildscript con
+   google()/mavenCentral(); se añaden los mismos espejos para que resuelva AGP en esta red. */
+allprojects {
+    buildscript {
+        repositories {
+            maven { url 'https://mirrors.cloud.tencent.com/nexus/repository/maven-public/' }
+            maven { url 'https://maven.aliyun.com/repository/google' }
+            maven { url 'https://maven.aliyun.com/repository/public' }
+            google()
+            mavenCentral()
+        }
+    }
+}
+
 allprojects {
     repositories {
         /* Repositorio local con dos jars de lint (intellij-core y kotlin-compiler) que los espejos

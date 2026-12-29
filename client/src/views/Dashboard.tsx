@@ -19,6 +19,7 @@ import { useApp } from '../context/AppContext';
 import { computeTopProducts, isAvailableForSale } from '../lib/catalog';
 import { db } from '../lib/db';
 import {
+  formatContent,
   formatDateTime,
   formatLongDate,
   formatMoney,
@@ -48,13 +49,21 @@ function greetingForNow(): string {
 }
 
 export function Dashboard({ onNavigate }: DashboardProps) {
-  const { session, isAdmin, isGuest, currency } = useApp();
+  const { session, isAdmin, isWorker, isStaff, isGuest, currency } = useApp();
   const money = (value: number) => formatMoneyWithCurrency(value, currency);
 
   const products = useLiveQuery(() => db.products.toArray(), [], [] as Product[]) ?? [];
   const movements = useLiveQuery(() => db.movements.toArray(), [], [] as Movement[]) ?? [];
-  const recentActivities =
-    useLiveQuery(() => db.activities.orderBy('timestamp').reverse().limit(5).toArray(), [], [] as Activity[]) ?? [];
+  const latestActivities =
+    useLiveQuery(() => db.activities.orderBy('timestamp').reverse().limit(20).toArray(), [], [] as Activity[]) ?? [];
+  const recentActivities = useMemo(
+    () =>
+      (isAdmin ? latestActivities : latestActivities.filter((activity) => activity.action !== 'sesion_iniciada')).slice(
+        0,
+        5,
+      ),
+    [isAdmin, latestActivities],
+  );
   const publicTopRow = useLiveQuery(() => db.settings.get('publicTopProducts'), [], undefined);
   const publicCatalogAtRow = useLiveQuery(() => db.settings.get('publicCatalogAt'), [], undefined);
 
@@ -92,7 +101,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
 
   const top = topProducts[0];
   const runners = topProducts.slice(1, 3);
-  const firstName = session?.role === 'admin' ? session.name.split(' ')[0] : '';
+  const firstName = session && session.role !== 'guest' ? session.name.split(' ')[0] : '';
   const activeCountForMovements = activeMovements.length;
 
   const kpis = [
@@ -130,20 +139,28 @@ export function Dashboard({ onNavigate }: DashboardProps) {
     <div className="page dashboard-page">
       <div className="page-heading">
         <div>
-          <p className="eyebrow">{isAdmin ? 'Panel de control' : 'Modo consulta'}</p>
-          <h2>{isAdmin ? `${greetingForNow()}, ${firstName}` : 'Información del inventario'}</h2>
+          <p className="eyebrow">
+            {isAdmin ? 'Panel de control' : isWorker ? 'Panel de operación' : 'Modo consulta'}
+          </p>
+          <h2>{isStaff ? `${greetingForNow()}, ${firstName}` : 'Información del inventario'}</h2>
           <p className="page-subtitle">
             {formatLongDate(new Date())} ·{' '}
-            {isAdmin
+            {isStaff
               ? 'Este es el resumen actual de tu inventario.'
               : 'Catálogo, precios y disponibilidad para tu equipo.'}
           </p>
         </div>
-        {isAdmin && (
+        {isStaff && (
           <div className="heading-actions">
-            <button type="button" className="btn btn-secondary" onClick={() => onNavigate('inventario', { newProduct: true })}>
-              <Plus size={17} /> Nuevo producto
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => onNavigate('inventario', { newProduct: true })}
+              >
+                <Plus size={17} /> Nuevo producto
+              </button>
+            )}
             <button type="button" className="btn btn-primary" onClick={() => onNavigate('movimientos')}>
               Registrar movimiento
             </button>
@@ -206,6 +223,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
                     <span>
                       Stock actual: {formatQty(top.stock)} {top.unit}
                     </span>
+                    {formatContent(top) && <span>Contenido: {formatContent(top)}</span>}
                     <span>{money(top.price)} c/u</span>
                   </div>
                 </div>
@@ -269,7 +287,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
                   ? 'Cuando registres entradas, salidas o bajas, aquí verás el producto con mayor movimiento.'
                   : 'Registra tu primer movimiento para descubrir qué producto tiene mayor rotación.'}
               </p>
-              {isAdmin && (
+              {isStaff && (
                 <button type="button" className="btn btn-light btn-sm" onClick={() => onNavigate('movimientos')}>
                   Registrar movimiento
                 </button>
@@ -383,7 +401,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
           )}
         </section>
 
-        {isAdmin ? (
+        {isStaff ? (
           <section className="card activity-card">
             <header className="card-head">
               <div>

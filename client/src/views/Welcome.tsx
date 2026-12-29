@@ -11,7 +11,9 @@ import {
   Mail,
   Moon,
   Package,
+  QrCode,
   RefreshCw,
+  ScanLine,
   Server,
   ShieldCheck,
   Sun,
@@ -25,6 +27,7 @@ import { formatRelative } from '../lib/format';
 import { useTheme } from '../lib/theme';
 import { Logo } from '../components/Logo';
 import { PasswordInput } from '../components/PasswordInput';
+import { QrScannerModal } from '../components/ServerQr';
 
 interface ServerStatus {
   kind: 'ok' | 'error';
@@ -44,6 +47,7 @@ export function Welcome() {
   const [serverInput, setServerInput] = useState(serverUrl);
   const [testingServer, setTestingServer] = useState(false);
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -97,6 +101,23 @@ export function Welcome() {
     enterGuest();
   };
 
+  const handleQrDetected = async (detectedUrl: string) => {
+    setScannerOpen(false);
+    setServerStatus(null);
+    try {
+      const changed = await saveServerUrl(detectedUrl);
+      setServerInput(detectedUrl);
+      setServerOpen(true);
+      const message = changed
+        ? `Servidor configurado desde el código QR: ${detectedUrl}. Inicia sesión y la sincronización será automática.`
+        : `El código QR apunta al servidor ya configurado: ${detectedUrl}.`;
+      setServerStatus({ kind: 'ok', message });
+      toast('success', 'Dirección del servidor configurada desde el código QR.');
+    } catch (err) {
+      setServerStatus({ kind: 'error', message: describeApiError(err) });
+    }
+  };
+
   return (
     <div className="welcome">
       <section className="welcome-hero">
@@ -145,8 +166,8 @@ export function Welcome() {
                 <ShieldCheck size={19} />
               </span>
               <div>
-                <strong>Control para administradores</strong>
-                <p>Entradas, salidas y bajas protegidas con inicio de sesión. Tu equipo consulta en modo lectura.</p>
+                <strong>Control por roles</strong>
+                <p>Administradores y trabajadores registran movimientos con su cuenta; tu equipo consulta en modo lectura.</p>
               </div>
             </li>
           </ul>
@@ -194,14 +215,14 @@ export function Welcome() {
             <span className="welcome-eyebrow">Bienvenido</span>
             <h2>Accede a tu inventario</h2>
             <p>
-              Ingresa como administrador para gestionar el inventario o entra en modo consulta para ver la
-              información.
+              Ingresa con tu cuenta de administrador o trabajador para gestionar el inventario, o entra en modo
+              consulta para ver la información.
             </p>
           </div>
 
           <form className="login-form" onSubmit={handleSubmit} noValidate>
             <div className="field">
-              <label htmlFor="login-email">Correo de administrador</label>
+              <label htmlFor="login-email">Correo electrónico</label>
               <div className="input-icon-wrap">
                 <span className="input-leading">
                   <Mail size={18} />
@@ -212,7 +233,7 @@ export function Welcome() {
                   type="email"
                   inputMode="email"
                   autoComplete="username"
-                  placeholder="admin@tuempresa.com"
+                  placeholder="tu@empresa.com"
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
                 />
@@ -267,7 +288,10 @@ export function Welcome() {
             <p>
               Acceso inicial de administrador: <code>{DEFAULT_ADMIN.email}</code> ·{' '}
               <code>{DEFAULT_ADMIN.password}</code>
-              <span>Cámbialo en Ajustes → Seguridad después de conectarte al servidor.</span>
+              <span>
+                Cámbialo en Ajustes → Seguridad. El administrador crea las cuentas de trabajadores en Ajustes →
+                Usuarios.
+              </span>
             </p>
           </div>
 
@@ -287,7 +311,9 @@ export function Welcome() {
               <div className="server-panel">
                 <p className="server-help">
                   Dirección del servidor de tu empresa. En el APK escríbela con IP o dominio, por ejemplo{' '}
-                  <code>http://192.168.1.50:3001</code>. Déjala vacía si abres la PWA desde el mismo servidor.
+                  <code>http://192.168.1.50:3001</code>, o escanea el código QR que muestra la PC en{' '}
+                  <strong>Ajustes → Conectar celulares por QR</strong>. Déjala vacía si abres la PWA desde el mismo
+                  servidor.
                 </p>
                 <div className="server-input-row">
                   <input
@@ -312,6 +338,14 @@ export function Welcome() {
                     {testingServer ? 'Probando…' : 'Probar y guardar'}
                   </button>
                 </div>
+                <div className="server-qr-actions">
+                  <button type="button" className="btn btn-primary" onClick={() => setScannerOpen(true)}>
+                    <ScanLine size={17} /> Escanear código QR
+                  </button>
+                  <span className="field-hint">
+                    <QrCode size={14} /> Configura la dirección automáticamente con la cámara del celular.
+                  </span>
+                </div>
                 {serverStatus && (
                   <div className={`inline-status ${serverStatus.kind === 'ok' ? 'is-ok' : 'is-error'}`} role="status">
                     {serverStatus.kind === 'ok' ? <ShieldCheck size={16} /> : <AlertCircle size={16} />}
@@ -327,6 +361,10 @@ export function Welcome() {
           Tus datos se guardan en este dispositivo y se sincronizan cuando hay conexión. · v{APP_VERSION}
         </p>
       </section>
+
+      {scannerOpen && (
+        <QrScannerModal onClose={() => setScannerOpen(false)} onDetected={(url) => void handleQrDetected(url)} />
+      )}
     </div>
   );
 }

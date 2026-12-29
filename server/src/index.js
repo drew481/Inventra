@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
+import QRCode from 'qrcode';
 import { openDatabase, SyncError, defaultPaths } from './db.js';
 import { DEFAULT_ADMIN } from '../../shared/seed.mjs';
 
@@ -75,10 +76,10 @@ function readBearer(req) {
   return header.startsWith('Bearer ') ? header.slice(7).trim() : '';
 }
 
-function requireAdmin(req, res, next) {
+function requireAuth(req, res, next) {
   const token = readBearer(req);
   if (!token) {
-    res.status(401).json({ code: 'UNAUTHORIZED', error: 'Inicia sesión como administrador para continuar.' });
+    res.status(401).json({ code: 'UNAUTHORIZED', error: 'Inicia sesión para continuar.' });
     return;
   }
   let payload;
@@ -95,15 +96,25 @@ function requireAdmin(req, res, next) {
     return;
   }
   const user = store.getUserById(payload.sub);
-  if (!user || user.role !== 'admin' || Number(payload.sv) !== Number(user.session_version)) {
+  if (!user || Number(payload.sv) !== Number(user.session_version)) {
     res.status(401).json({
       code: 'SESSION_REVOKED',
-      error: 'Tu sesión ya no es válida (la contraseña cambió o la cuenta se actualizó). Inicia sesión otra vez.',
+      error: 'Tu sesión ya no es válida (la cuenta se eliminó, cambió la contraseña o se actualizó). Inicia sesión otra vez.',
     });
     return;
   }
   req.user = user;
   next();
+}
+
+function requireAdmin(req, res, next) {
+  requireAuth(req, res, () => {
+    if (req.user.role !== 'admin') {
+      res.status(403).json({ code: 'FORBIDDEN', error: 'Solo un administrador puede realizar esta acción.' });
+      return;
+    }
+    next();
+  });
 }
 
 const dummyHash = bcrypt.hashSync('inventra-dummy-password', 10);
@@ -119,8 +130,45 @@ const loginLimiter = rateLimit({
 /* Rutas públicas                                                      */
 /* ------------------------------------------------------------------ */
 
+function buildConnectInfo() {
+  const urls = localNetworkUrls();
+  const preferredUrl = urls[0] || `http://localhost:${PORT}`;
+  return {
+    name: 'Inventra',
+    version: store.health().version,
+    port: PORT,
+    serverUrls: urls,
+    preferredUrl,
+    qrPayload: `inventra://server?url=${encodeURIComponent(preferredUrl)}`,
+    instructions:
+      'Abre Inventra en el celular, entra en «Configurar servidor» y pulsa «Escanear código QR». La dirección se configurará y se sincronizará automáticamente.',
+  };
+}
+
 app.get('/api/health', (_req, res) => {
-  res.json(store.health());
+  res.json({ ...store.health(), networkUrls: localNetworkUrls() });
+});
+
+app.get('/api/connect-info', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(buildConnectInfo());
+});
+
+app.get('/api/connect/qr.svg', async (_req, res, next) => {
+  try {
+    const info = buildConnectInfo();
+    const svg = await QRCode.toString(info.qrPayload, {
+      type: 'svg',
+      margin: 1,
+      width: 320,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#0f172a', light: '#ffffff' },
+    });
+    res.set('Cache-Control', 'no-store');
+    res.type('image/svg+xml').send(svg);
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.get('/api/public/catalog', (_req, res) => {
@@ -143,9 +191,21 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
   const user = store.getUserByEmail(email);
   const hash = user?.password_hash || dummyHash;
   const matches = await bcrypt.compare(password, hash);
-  if (!user || !matches || user.role !== 'admin') {
+  if (!user || !matches || !['admin', 'worker'].includes(user.role)) {
     res.status(401).json({ code: 'INVALID_CREDENTIALS', error: 'Correo o contraseña incorrectos.' });
     return;
+  }
+
+  // El inicio de sesión queda en la bitácora del servidor; solo el administrador puede verlo.
+  try {
+    store.recordActivity({
+      action: 'sesion_iniciada',
+      actorEmail: user.email,
+      actorName: user.name,
+      detail: `Inicio de sesión (${user.role === 'admin' ? 'administrador' : 'trabajador'})`,
+    });
+  } catch (error) {
+    console.error('[auth] No se pudo registrar el inicio de sesión:', error);
   }
 
   res.json({
@@ -155,10 +215,22 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
   });
 });
 
-app.get('/api/auth/me', requireAdmin, (req, res) => {
+app.get('/api/auth/me', requireAuth, (req, res) => {
   res.json({ user: publicUser(req.user) });
 });
 
+function validatePasswordStrength(password, label = 'La contraseña') {
+  if (typeof password !== 'string' || password.length < 8 || password.length > 72) {
+    return `${label} debe tener entre 8 y 72 caracteres.`;
+  }
+  if (!/[A-Za-zÁÉÍÓÚáéíóúÑñ]/.test(password) || !/\d/.test(password)) {
+    return `${label} debe incluir al menos una letra y un número.`;
+  }
+  if (password !== password.trim()) return `${label} no puede empezar ni terminar con espacios.`;
+  return '';
+}
+
+// Solo el administrador puede cambiar su propia contraseña desde Seguridad de la cuenta.
 app.post('/api/auth/password', requireAdmin, async (req, res) => {
   const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
   const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
@@ -167,15 +239,9 @@ app.post('/api/auth/password', requireAdmin, async (req, res) => {
     res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Completa la contraseña actual y la nueva.' });
     return;
   }
-  if (newPassword.length < 8 || newPassword.length > 72) {
-    res.status(400).json({ code: 'VALIDATION_ERROR', error: 'La nueva contraseña debe tener entre 8 y 72 caracteres.' });
-    return;
-  }
-  if (!/[A-Za-zÁÉÍÓÚáéíóúÑñ]/.test(newPassword) || !/\d/.test(newPassword)) {
-    res.status(400).json({
-      code: 'VALIDATION_ERROR',
-      error: 'La nueva contraseña debe incluir al menos una letra y un número.',
-    });
+  const passwordError = validatePasswordStrength(newPassword, 'La nueva contraseña');
+  if (passwordError) {
+    res.status(400).json({ code: 'VALIDATION_ERROR', error: passwordError });
     return;
   }
   if (newPassword === currentPassword) {
@@ -191,14 +257,134 @@ app.post('/api/auth/password', requireAdmin, async (req, res) => {
 
   const newHash = await bcrypt.hash(newPassword, 10);
   const updated = store.setUserPassword(req.user.id, newHash);
+  try {
+    store.recordActivity({
+      action: 'password_cambiado',
+      actorEmail: updated.email,
+      actorName: updated.name,
+      detail: 'Contraseña de administrador actualizada',
+    });
+  } catch (error) {
+    console.error('[auth] No se pudo registrar el cambio de contraseña:', error);
+  }
   res.json({ token: signToken(updated), user: publicUser(updated) });
+});
+
+/* ------------------------------------------------------------------ */
+/* Gestión de cuentas de trabajadores (solo administrador)             */
+/* ------------------------------------------------------------------ */
+
+function validateWorkerPayload(body) {
+  const name = typeof body?.name === 'string' ? body.name.trim() : '';
+  const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const password = typeof body?.password === 'string' ? body.password : '';
+  if (!name) return { error: 'Ingresa el nombre del trabajador.' };
+  if (name.length > 120) return { error: 'El nombre no puede superar los 120 caracteres.' };
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: 'Ingresa un correo electrónico válido.' };
+  if (email.length > 160) return { error: 'El correo no puede superar los 160 caracteres.' };
+  const passwordError = validatePasswordStrength(password);
+  if (passwordError) return { error: passwordError };
+  return { name, email, password };
+}
+
+app.get('/api/users', requireAdmin, (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ users: store.listUsers() });
+});
+
+app.post('/api/users', requireAdmin, async (req, res, next) => {
+  try {
+    const payload = validateWorkerPayload(req.body);
+    if (payload.error) {
+      res.status(400).json({ code: 'VALIDATION_ERROR', error: payload.error });
+      return;
+    }
+    const passwordHash = await bcrypt.hash(payload.password, 10);
+    const user = store.createUser({
+      name: payload.name,
+      email: payload.email,
+      role: 'worker',
+      passwordHash,
+    });
+    res.status(201).json({ user });
+  } catch (error) {
+    if (error instanceof SyncError) {
+      res.status(error.status).json({ code: error.code, error: error.message });
+      return;
+    }
+    next(error);
+  }
+});
+
+app.post('/api/users/:id/password', requireAdmin, async (req, res, next) => {
+  try {
+    const target = store.getUserById(req.params.id);
+    if (!target) {
+      res.status(404).json({ code: 'USER_NOT_FOUND', error: 'La cuenta no existe.' });
+      return;
+    }
+    if (target.role === 'admin') {
+      res.status(400).json({
+        code: 'ADMIN_PASSWORD_SELF',
+        error: 'La contraseña de administrador se cambia desde Seguridad de la cuenta.',
+      });
+      return;
+    }
+    const newPassword =
+      typeof req.body?.newPassword === 'string'
+        ? req.body.newPassword
+        : typeof req.body?.password === 'string'
+          ? req.body.password
+          : '';
+    const passwordError = validatePasswordStrength(newPassword, 'La nueva contraseña');
+    if (passwordError) {
+      res.status(400).json({ code: 'VALIDATION_ERROR', error: passwordError });
+      return;
+    }
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    const updated = store.setUserPassword(target.id, passwordHash);
+    try {
+      store.recordActivity({
+        action: 'password_cambiado',
+        actorEmail: req.user.email,
+        actorName: req.user.name,
+        detail: `Contraseña actualizada por el administrador para ${target.name} (${target.email})`,
+      });
+    } catch (error) {
+      console.error('[users] No se pudo registrar el cambio de contraseña:', error);
+    }
+    res.json({ user: publicUser(updated) });
+  } catch (error) {
+    if (error instanceof SyncError) {
+      res.status(error.status).json({ code: error.code, error: error.message });
+      return;
+    }
+    next(error);
+  }
+});
+
+app.delete('/api/users/:id', requireAdmin, (req, res, next) => {
+  try {
+    if (req.params.id === req.user.id) {
+      res.status(400).json({ code: 'CANNOT_DELETE_SELF', error: 'No puedes eliminar tu propia cuenta de administrador.' });
+      return;
+    }
+    const removed = store.deleteUser(req.params.id);
+    res.json({ ok: true, user: removed });
+  } catch (error) {
+    if (error instanceof SyncError) {
+      res.status(error.status).json({ code: error.code, error: error.message });
+      return;
+    }
+    next(error);
+  }
 });
 
 /* ------------------------------------------------------------------ */
 /* Sincronización                                                      */
 /* ------------------------------------------------------------------ */
 
-app.post('/api/sync', requireAdmin, (req, res, next) => {
+app.post('/api/sync', requireAuth, (req, res, next) => {
   try {
     const result = store.processSync(req.user, req.body);
     res.set('Cache-Control', 'no-store');

@@ -9,8 +9,14 @@ import {
   type ReactNode,
 } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import type { AlertRow, Session, SyncResult } from '../types';
-import { readStoredSession, writeStoredSession, loginAdmin, changeAdminPassword } from '../lib/auth';
+import type { AlertRow, Session, StaffSession, SyncResult } from '../types';
+import {
+  changeStaffPassword,
+  isStaffSession,
+  loginUser,
+  readStoredSession,
+  writeStoredSession,
+} from '../lib/auth';
 import { describeApiError, normalizeServerUrlInput } from '../lib/api';
 import { CURRENCIES } from '../lib/catalog';
 import { db, getCurrencyCode, getServerUrl, initDatabase, removeSetting, setSetting } from '../lib/db';
@@ -30,6 +36,9 @@ interface AppContextValue {
   initError: string | null;
   session: Session;
   isAdmin: boolean;
+  isWorker: boolean;
+  /** Administrador o trabajador con sesión iniciada (puede registrar y anular movimientos). */
+  isStaff: boolean;
   isGuest: boolean;
   online: boolean;
   syncing: boolean;
@@ -44,7 +53,7 @@ interface AppContextValue {
   toasts: ToastItem[];
   toast: (kind: ToastKind, message: string) => void;
   dismissToast: (id: number) => void;
-  login: (email: string, password: string) => Promise<Extract<Session, { role: 'admin' }>>;
+  login: (email: string, password: string) => Promise<StaffSession>;
   enterGuest: () => void;
   logout: () => void;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
@@ -192,7 +201,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         return null;
       }
-      if (currentSession.role === 'admin' && reauthRef.current) {
+      if (isStaffSession(currentSession) && reauthRef.current) {
         if (!silent) {
           toast('error', 'Inicia sesión nuevamente con conexión para poder sincronizar.');
         }
@@ -202,12 +211,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const run = (async (): Promise<SyncResult | null> => {
         setSyncing(true);
         try {
-          const result =
-            currentSession.role === 'admin' ? await syncAdmin(currentSession) : await syncPublicCatalog();
+          const result = isStaffSession(currentSession)
+            ? await syncAdmin(currentSession)
+            : await syncPublicCatalog();
           markReauth(false);
           setLastSyncAt(result.syncedAt);
           if (!silent) {
-            const kind: ToastKind = result.pushed?.rejectedMovements ? 'warning' : 'success';
+            const rejected =
+              (result.pushed?.rejectedMovements ?? 0) + (result.pushed?.rejectedCancellations ?? 0);
+            const kind: ToastKind = rejected > 0 ? 'warning' : 'success';
             toast(kind, result.message);
           }
           return result;
@@ -250,7 +262,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!ready || !session || !onlineNow) return;
-    if (session.role === 'admin' && reauthRequired) return;
+    if (isStaffSession(session) && reauthRequired) return;
     const timer = window.setTimeout(() => {
       void syncNow({ silent: true });
     }, 900);
@@ -263,7 +275,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const handleMutation = () => {
       const currentSession = sessionRef.current;
       if (!currentSession || !onlineRef.current) return;
-      if (currentSession.role === 'admin' && reauthRef.current) return;
+      if (isStaffSession(currentSession) && reauthRef.current) return;
       if (mutationTimerRef.current) window.clearTimeout(mutationTimerRef.current);
       mutationTimerRef.current = window.setTimeout(() => {
         mutationTimerRef.current = null;
@@ -283,7 +295,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!ready) return;
     const interval = window.setInterval(() => {
       if (!onlineRef.current || !sessionRef.current) return;
-      if (sessionRef.current.role === 'admin' && reauthRef.current) return;
+      if (isStaffSession(sessionRef.current) && reauthRef.current) return;
       if (document.visibilityState === 'hidden') return;
       void syncNow({ silent: true });
     }, 60000);
@@ -294,7 +306,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (email: string, password: string) => {
-      const result = await loginAdmin(email, password);
+      const result = await loginUser(email, password);
       markReauth(false);
       applySession(result);
       return result;
@@ -319,10 +331,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const changePassword = useCallback(
     async (currentPassword: string, newPassword: string) => {
       const currentSession = sessionRef.current;
-      if (!currentSession || currentSession.role !== 'admin') {
-        throw new Error('Sesión de administrador no disponible.');
+      if (!isStaffSession(currentSession) || currentSession.role !== 'admin') {
+        throw new Error('Solo un administrador puede cambiar contraseñas.');
       }
-      const updated = await changeAdminPassword(currentSession, currentPassword, newPassword);
+      const updated = await changeStaffPassword(currentSession, currentPassword, newPassword);
       markReauth(false);
       applySession(updated);
     },
@@ -385,6 +397,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       initError,
       session,
       isAdmin: session?.role === 'admin',
+      isWorker: session?.role === 'worker',
+      isStaff: session?.role === 'admin' || session?.role === 'worker',
       isGuest: session?.role === 'guest',
       online,
       syncing,

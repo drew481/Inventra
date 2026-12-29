@@ -3,6 +3,8 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowLeftRight,
   ChevronDown,
+  FileDown,
+  Loader2,
   PackageOpen,
   Pencil,
   Plus,
@@ -13,9 +15,18 @@ import {
 } from 'lucide-react';
 import type { InventoryAvailability, InventoryFilters, InventorySort, InventoryStatus, Product, ProductPreset } from '../types';
 import { useApp } from '../context/AppContext';
-import { CATEGORIES, PURPOSES, UNITS, UNIT_LABELS, isAvailableForSale } from '../lib/catalog';
+import {
+  CATEGORIES,
+  CONTENT_UNITS,
+  CONTENT_UNIT_LABELS,
+  PURPOSES,
+  UNITS,
+  UNIT_LABELS,
+  isAvailableForSale,
+} from '../lib/catalog';
 import { db } from '../lib/db';
-import { formatMoney, formatQty, pluralize } from '../lib/format';
+import { formatContent, formatMoney, formatQty, pluralize } from '../lib/format';
+import { exportStockPdf } from '../lib/pdf';
 import {
   countActiveFilters,
   createDefaultFilters,
@@ -60,12 +71,13 @@ const SORT_OPTIONS: Array<{ value: InventorySort; label: string }> = [
 ];
 
 export function Inventory({ preset, onPresetHandled, onRegisterMovement }: InventoryProps) {
-  const { isAdmin, isGuest, currency } = useApp();
+  const { isAdmin, isWorker, isStaff, isGuest, currency, toast } = useApp();
   const money = (value: number) => formatMoney(value, currency);
   const [filters, setFilters] = useState<InventoryFilters>(() => createDefaultFilters());
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const products = useLiveQuery(() => db.products.toArray(), [], [] as Product[]) ?? [];
 
@@ -113,25 +125,70 @@ export function Inventory({ preset, onPresetHandled, onRegisterMovement }: Inven
     }));
   };
 
+  const handleExportPdf = async () => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const result = await exportStockPdf(results, effectiveFilters, currency);
+      if (result.count === 0) {
+        toast(
+          'info',
+          'No hay productos activos con existencias (stock mayor que cero) para exportar con los filtros actuales.',
+        );
+      } else {
+        toast(
+          'success',
+          `PDF generado con ${result.count} ${pluralize(result.count, 'producto con existencias', 'productos con existencias')}.`,
+        );
+      }
+    } catch {
+      toast('error', 'No se pudo generar el PDF. Inténtalo de nuevo.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const headingEyebrow = isAdmin
+    ? 'Catálogo y existencias'
+    : isWorker
+      ? 'Operación de inventario'
+      : 'Catálogo de consulta';
+  const headingSubtitle = isAdmin
+    ? 'Clasifica, filtra y administra todos los productos de la empresa.'
+    : isWorker
+      ? 'Consulta el catálogo y registra movimientos de los productos activos.'
+      : 'Consulta productos, precios, unidades y disponibilidad. Solo lectura.';
+  const stockWithPdfCount = results.filter((product) => product.active && Number(product.stock) > 0).length;
+
   return (
     <div className="page inventory-page">
       <div className="page-heading">
         <div>
-          <p className="eyebrow">{isAdmin ? 'Catálogo y existencias' : 'Catálogo de consulta'}</p>
+          <p className="eyebrow">{headingEyebrow}</p>
           <h2>Inventario</h2>
-          <p className="page-subtitle">
-            {isAdmin
-              ? 'Clasifica, filtra y administra todos los productos de la empresa.'
-              : 'Consulta productos, precios, unidades y disponibilidad. Solo lectura.'}
-          </p>
+          <p className="page-subtitle">{headingSubtitle}</p>
         </div>
-        {isAdmin && (
-          <div className="heading-actions">
+        <div className="heading-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => void handleExportPdf()}
+            disabled={exportingPdf || stockWithPdfCount === 0}
+            title={
+              stockWithPdfCount === 0
+                ? 'No hay productos activos con existencias en los resultados actuales'
+                : 'Descargar un PDF con los productos con stock mayor que cero según los filtros actuales'
+            }
+          >
+            {exportingPdf ? <Loader2 size={17} className="spin" /> : <FileDown size={17} />}
+            {exportingPdf ? 'Generando PDF…' : `Exportar PDF (${stockWithPdfCount})`}
+          </button>
+          {isAdmin && (
             <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
               <Plus size={17} /> Nuevo producto
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       <div className="quick-filter-row" role="group" aria-label="Filtros rápidos">
@@ -177,10 +234,10 @@ export function Inventory({ preset, onPresetHandled, onRegisterMovement }: Inven
             <input
               type="search"
               className="search-input"
-              placeholder="Buscar por nombre o código…"
+              placeholder="Buscar por nombre, código o contenido…"
               value={filters.search}
               onChange={(event) => updateFilter('search', event.target.value)}
-              aria-label="Buscar por nombre o código"
+              aria-label="Buscar por nombre, código o contenido"
             />
             {filters.search && (
               <button
@@ -267,6 +324,27 @@ export function Inventory({ preset, onPresetHandled, onRegisterMovement }: Inven
           </div>
 
           <div className="field">
+            <label htmlFor="filter-content-unit">Contenido del envase</label>
+            <div className="select-wrap">
+              <select
+                id="filter-content-unit"
+                className="input"
+                value={filters.contentUnit}
+                onChange={(event) => updateFilter('contentUnit', event.target.value)}
+              >
+                <option value="all">Cualquier contenido</option>
+                <option value="none">Sin contenido</option>
+                {CONTENT_UNITS.map((unit) => (
+                  <option key={unit} value={unit}>
+                    {CONTENT_UNIT_LABELS[unit] ?? unit}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={16} aria-hidden="true" />
+            </div>
+          </div>
+
+          <div className="field">
             <label htmlFor="filter-availability">Disponibilidad</label>
             <div className="select-wrap">
               <select
@@ -310,7 +388,7 @@ export function Inventory({ preset, onPresetHandled, onRegisterMovement }: Inven
             </div>
           </div>
 
-          {isAdmin ? (
+          {isStaff ? (
             <div className="field">
               <label htmlFor="filter-status">Estado</label>
               <div className="select-wrap">
@@ -404,11 +482,11 @@ export function Inventory({ preset, onPresetHandled, onRegisterMovement }: Inven
                   <tr>
                     <th>Producto</th>
                     <th>Clasificación</th>
-                    <th>Unidad</th>
+                    <th className="unit-head">Unidad / contenido</th>
                     <th className="num">Precio</th>
                     <th className="num">Stock</th>
                     <th>Estado</th>
-                    {isAdmin && <th className="actions-col">Acciones</th>}
+                    {isStaff && <th className="actions-col">Acciones</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -440,6 +518,9 @@ export function Inventory({ preset, onPresetHandled, onRegisterMovement }: Inven
                         </td>
                         <td>
                           <span className="unit-text">{UNIT_LABELS[product.unit] ?? product.unit}</span>
+                          {formatContent(product) && (
+                            <span className="cell-content">Contenido: {formatContent(product)}</span>
+                          )}
                         </td>
                         <td className="num price-cell">
                           <strong>{money(product.price)}</strong>
@@ -455,7 +536,7 @@ export function Inventory({ preset, onPresetHandled, onRegisterMovement }: Inven
                         <td>
                           <StatusBadge status={status} />
                         </td>
-                        {isAdmin && (
+                        {isStaff && (
                           <td className="actions-col">
                             <div className="row-actions">
                               <button
@@ -468,15 +549,17 @@ export function Inventory({ preset, onPresetHandled, onRegisterMovement }: Inven
                               >
                                 <ArrowLeftRight size={17} />
                               </button>
-                              <button
-                                type="button"
-                                className="icon-btn soft"
-                                title="Editar producto"
-                                aria-label={`Editar ${product.name}`}
-                                onClick={() => setEditingId(product.id)}
-                              >
-                                <Pencil size={17} />
-                              </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  className="icon-btn soft"
+                                  title="Editar producto"
+                                  aria-label={`Editar ${product.name}`}
+                                  onClick={() => setEditingId(product.id)}
+                                >
+                                  <Pencil size={17} />
+                                </button>
+                              )}
                             </div>
                           </td>
                         )}
@@ -507,6 +590,7 @@ export function Inventory({ preset, onPresetHandled, onRegisterMovement }: Inven
                     {product.purpose}
                   </span>
                   <span className="tag tag-unit">{UNIT_LABELS[product.unit] ?? product.unit}</span>
+                  {formatContent(product) && <span className="tag tag-unit">Contenido: {formatContent(product)}</span>}
                 </div>
                 <div className="product-card-metrics">
                   <div>
@@ -525,7 +609,7 @@ export function Inventory({ preset, onPresetHandled, onRegisterMovement }: Inven
                   </div>
                 </div>
                 {product.description && <p className="product-card-desc">{product.description}</p>}
-                {isAdmin && (
+                {isStaff && (
                   <div className="product-card-actions">
                     <button
                       type="button"
@@ -535,13 +619,15 @@ export function Inventory({ preset, onPresetHandled, onRegisterMovement }: Inven
                     >
                       <ArrowLeftRight size={15} /> Movimiento
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => setEditingId(product.id)}
-                    >
-                      <Pencil size={15} /> Editar
-                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => setEditingId(product.id)}
+                      >
+                        <Pencil size={15} /> Editar
+                      </button>
+                    )}
                   </div>
                 )}
               </article>

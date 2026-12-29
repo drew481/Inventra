@@ -1,8 +1,8 @@
-import type { Activity, Session } from '../types';
+import type { Activity, Session, StaffRole, StaffSession } from '../types';
 import { ApiError, apiRequest } from './api';
 import { createCredential, randomId, verifyCredentialPassword } from './crypto';
 import { db, getServerUrl } from './db';
-import { formatDateTime, normalizeEmail } from './format';
+import { normalizeEmail } from './format';
 
 const SESSION_KEY = 'inventra_session_v1';
 
@@ -16,15 +16,29 @@ export class LoginError extends Error {
   }
 }
 
+export function normalizeStaffRole(value: unknown): StaffRole {
+  return value === 'admin' ? 'admin' : 'worker';
+}
+
+export function roleLabel(role: StaffRole | 'guest'): string {
+  if (role === 'admin') return 'Administrador';
+  if (role === 'worker') return 'Trabajador';
+  return 'Consulta';
+}
+
 export function readStoredSession(): Session {
   try {
     const raw = localStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (parsed?.role === 'guest') return { role: 'guest' };
-    if (parsed?.role === 'admin' && typeof parsed.email === 'string' && typeof parsed.name === 'string') {
+    if (
+      (parsed?.role === 'admin' || parsed?.role === 'worker') &&
+      typeof parsed.email === 'string' &&
+      typeof parsed.name === 'string'
+    ) {
       return {
-        role: 'admin',
+        role: parsed.role,
         email: parsed.email,
         name: parsed.name,
         token: typeof parsed.token === 'string' && parsed.token ? parsed.token : undefined,
@@ -49,13 +63,21 @@ export function writeStoredSession(session: Session): void {
   }
 }
 
-async function logSessionActivity(email: string, name: string, mode: 'online' | 'offline' | 'fallback'): Promise<void> {
+export function isStaffSession(session: Session | null | undefined): session is StaffSession {
+  return Boolean(session && (session.role === 'admin' || session.role === 'worker'));
+}
+
+async function logOfflineSessionActivity(
+  email: string,
+  name: string,
+  role: StaffRole,
+  mode: 'offline' | 'fallback',
+): Promise<void> {
+  const who = role === 'admin' ? 'administrador' : 'trabajador';
   const detail =
-    mode === 'online'
-      ? 'Inicio de sesión de administrador'
-      : mode === 'fallback'
-        ? 'Inicio de sesión de administrador (servidor no disponible, autenticación local)'
-        : 'Inicio de sesión de administrador (sin conexión, autenticación local)';
+    mode === 'fallback'
+      ? `Inicio de sesión (${who}, servidor no disponible, autenticación local)`
+      : `Inicio de sesión (${who}, sin conexión, autenticación local)`;
   const activity: Activity = {
     id: `act-login-${randomId()}`,
     timestamp: new Date().toISOString(),
@@ -65,7 +87,8 @@ async function logSessionActivity(email: string, name: string, mode: 'online' | 
     productId: '',
     productName: '',
     detail,
-    pending: false,
+    // Se sincroniza cuando vuelva la conexión para que el administrador pueda verlo.
+    pending: true,
     isDemo: false,
   };
   try {
@@ -80,10 +103,10 @@ interface OnlineLoginResponse {
   user: { id: string; email: string; name: string; role: string };
 }
 
-export async function loginAdmin(emailInput: string, password: string): Promise<Extract<Session, { role: 'admin' }>> {
+export async function loginUser(emailInput: string, password: string): Promise<StaffSession> {
   const email = normalizeEmail(emailInput);
   const trimmedPassword = password ?? '';
-  if (!email) throw new LoginError('Ingresa tu correo de administrador.');
+  if (!email) throw new LoginError('Ingresa tu correo electrónico.');
   if (!trimmedPassword) throw new LoginError('Ingresa tu contraseña.');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new LoginError('Ingresa un correo electrónico válido.');
 
@@ -99,11 +122,12 @@ export async function loginAdmin(emailInput: string, password: string): Promise<
         timeoutMs: 7000,
       });
       const user = response.user;
-      const credential = createCredential(user.email, user.name, trimmedPassword);
+      const role = normalizeStaffRole(user.role);
+      const credential = createCredential(user.email, user.name, trimmedPassword, role);
       await db.credentials.put(credential);
-      await logSessionActivity(user.email, user.name, 'online');
+      // El inicio de sesión en línea lo registra el servidor; solo el administrador puede verlo.
       return {
-        role: 'admin',
+        role,
         email: user.email,
         name: user.name,
         token: response.token,
@@ -135,9 +159,10 @@ export async function loginAdmin(emailInput: string, password: string): Promise<
     throw new LoginError('Correo o contraseña incorrectos.', 'INVALID_CREDENTIALS');
   }
 
-  await logSessionActivity(credential.email, credential.name, fallbackMode);
+  const role = normalizeStaffRole(credential.role);
+  await logOfflineSessionActivity(credential.email, credential.name, role, fallbackMode);
   return {
-    role: 'admin',
+    role,
     email: credential.email,
     name: credential.name,
     token: undefined,
@@ -145,18 +170,26 @@ export async function loginAdmin(emailInput: string, password: string): Promise<
   };
 }
 
-export async function changeAdminPassword(
-  session: Extract<Session, { role: 'admin' }>,
+/** Alias mantenido por compatibilidad con versiones anteriores. */
+export const loginAdmin = loginUser;
+
+export async function changeStaffPassword(
+  session: StaffSession,
   currentPassword: string,
   newPassword: string,
-): Promise<Extract<Session, { role: 'admin' }>> {
+): Promise<StaffSession> {
+  if (session.role !== 'admin') {
+    throw new LoginError('Solo un administrador puede cambiar contraseñas.', 'ADMIN_ONLY');
+  }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     throw new LoginError('Necesitas conexión con el servidor para cambiar la contraseña.', 'OFFLINE');
   }
   if (!session.token) {
     throw new LoginError('Inicia sesión nuevamente con conexión para cambiar la contraseña.', 'NO_TOKEN');
   }
-  if (newPassword.length < 8) throw new LoginError('La nueva contraseña debe tener al menos 8 caracteres.', 'VALIDATION_ERROR');
+  if (newPassword.length < 8 || newPassword.length > 72) {
+    throw new LoginError('La nueva contraseña debe tener entre 8 y 72 caracteres.', 'VALIDATION_ERROR');
+  }
   if (!/[A-Za-zÁÉÍÓÚáéíóúÑñ]/.test(newPassword) || !/\d/.test(newPassword)) {
     throw new LoginError('La nueva contraseña debe incluir al menos una letra y un número.', 'VALIDATION_ERROR');
   }
@@ -165,7 +198,7 @@ export async function changeAdminPassword(
   }
 
   const serverUrl = await getServerUrl();
-  let response: { token: string; user: { email: string; name: string } };
+  let response: { token: string; user: { email: string; name: string; role?: string } };
   try {
     response = await apiRequest(serverUrl, '/auth/password', {
       method: 'POST',
@@ -183,11 +216,13 @@ export async function changeAdminPassword(
   }
 
   const email = normalizeEmail(response.user.email || session.email);
-  const credential = createCredential(email, response.user.name || session.name, newPassword);
+  const role = response.user.role ? normalizeStaffRole(response.user.role) : session.role;
+  const credential = createCredential(email, response.user.name || session.name, newPassword, role);
   await db.credentials.put(credential);
 
-  const updated: Extract<Session, { role: 'admin' }> = {
+  const updated: StaffSession = {
     ...session,
+    role,
     email,
     name: response.user.name || session.name,
     token: response.token,
@@ -195,19 +230,11 @@ export async function changeAdminPassword(
   };
   writeStoredSession(updated);
 
-  await db.activities.add({
-    id: `act-${randomId()}`,
-    timestamp: new Date().toISOString(),
-    actorEmail: updated.email,
-    actorName: updated.name,
-    action: 'password_cambiado',
-    productId: '',
-    productName: '',
-    detail: `Contraseña de administrador actualizada el ${formatDateTime(new Date().toISOString())}`,
-    pending: true,
-    isDemo: false,
-  });
+  // El cambio de contraseña queda registrado por el servidor en la bitácora.
   window.dispatchEvent(new CustomEvent('inventra:mutated'));
 
   return updated;
 }
+
+/** Alias mantenido por compatibilidad con versiones anteriores. */
+export const changeAdminPassword = changeStaffPassword;

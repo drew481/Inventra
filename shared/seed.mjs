@@ -39,6 +39,19 @@ export const UNIT_LABELS = {
   Rollo: 'Rollo',
 };
 
+/** Unidades permitidas para la cantidad de contenido por producto (ej. 500 ml, 1,5 L). */
+export const CONTENT_UNITS = ['ml', 'L', 'g', 'kg', 'cm', 'm', 'oz'];
+
+export const CONTENT_UNIT_LABELS = {
+  ml: 'Mililitro (ml)',
+  L: 'Litro (L)',
+  g: 'Gramo (g)',
+  kg: 'Kilogramo (kg)',
+  cm: 'Centímetro (cm)',
+  m: 'Metro (m)',
+  oz: 'Onza (oz)',
+};
+
 export const MOVEMENT_REASONS = {
   entrada: ['Compra a proveedor', 'Reposición de inventario', 'Devolución de cliente', 'Ajuste de inventario', 'Otro'],
   salida: ['Venta mostrador', 'Pedido corporativo', 'Venta en línea', 'Consumo de oficina', 'Consumo en producción', 'Traslado', 'Otro'],
@@ -63,6 +76,7 @@ export const CURRENCIES = [
   { code: 'CRC', label: 'Colón costarricense (CRC)', locale: 'es-CR' },
   { code: 'PAB', label: 'Balboa (PAB)', locale: 'es-PA' },
   { code: 'DOP', label: 'Peso dominicano (DOP)', locale: 'es-DO' },
+  { code: 'CUP', label: 'Peso cubano (CUP)', locale: 'es-CU' },
 ];
 
 export function roundQty(value) {
@@ -92,6 +106,8 @@ const PRODUCT_DEFS = [
     category: 'Alimentos y bebidas',
     purpose: 'Venta',
     unit: 'Paquete',
+    contentQuantity: 500,
+    contentUnit: 'g',
     price: 18.9,
     minStock: 10,
     openingStock: 90,
@@ -116,6 +132,8 @@ const PRODUCT_DEFS = [
     category: 'Alimentos y bebidas',
     purpose: 'Venta',
     unit: 'Paquete',
+    contentQuantity: 300,
+    contentUnit: 'g',
     price: 3.2,
     minStock: 15,
     openingStock: 110,
@@ -150,6 +168,8 @@ const PRODUCT_DEFS = [
     category: 'Aseo y limpieza',
     purpose: 'Venta',
     unit: 'Unidad',
+    contentQuantity: 1,
+    contentUnit: 'L',
     price: 6.75,
     minStock: 10,
     openingStock: 56,
@@ -161,6 +181,8 @@ const PRODUCT_DEFS = [
     category: 'Aseo y limpieza',
     purpose: 'Uso interno',
     unit: 'Unidad',
+    contentQuantity: 500,
+    contentUnit: 'ml',
     price: 4.5,
     minStock: 5,
     openingStock: 24,
@@ -329,6 +351,8 @@ const PRODUCT_DEFS = [
     category: 'Cuidado personal',
     purpose: 'Venta',
     unit: 'Unidad',
+    contentQuantity: 250,
+    contentUnit: 'ml',
     price: 2.95,
     minStock: 12,
     openingStock: 62,
@@ -340,6 +364,8 @@ const PRODUCT_DEFS = [
     category: 'Cuidado personal',
     purpose: 'Venta',
     unit: 'Unidad',
+    contentQuantity: 500,
+    contentUnit: 'ml',
     price: 3.8,
     minStock: 10,
     openingStock: 44,
@@ -535,6 +561,10 @@ export function buildSeedData(now = new Date()) {
         createdBy: actorEmail,
         createdByName: actorName,
         deviceId,
+        cancelledAt: null,
+        cancelledBy: '',
+        cancelledByName: '',
+        cancelReason: '',
         pending: false,
         isDemo: true,
       };
@@ -563,6 +593,8 @@ export function buildSeedData(now = new Date()) {
       category: def.category,
       purpose: def.purpose,
       unit: def.unit,
+      contentQuantity: def.contentQuantity ?? 0,
+      contentUnit: def.contentUnit ?? '',
       price: def.price,
       stock: roundQty(stock),
       minStock: def.minStock,

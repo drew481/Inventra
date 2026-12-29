@@ -10,7 +10,7 @@ import type {
 import { isDiscreteUnit, roundQty } from './catalog';
 import { randomId } from './crypto';
 import { db, getCurrencyCode, getDeviceId, setSetting } from './db';
-import { formatMoney, formatQty, normalizeCode } from './format';
+import { formatContent, formatMoney, formatQty, normalizeCode } from './format';
 import { validateProductInput } from './product-utils';
 
 export class AppError extends Error {
@@ -26,6 +26,13 @@ export class AppError extends Error {
 export interface Actor {
   email: string;
   name: string;
+  role?: 'admin' | 'worker';
+}
+
+function assertCanManageProducts(actor: Actor): void {
+  if (actor.role && actor.role !== 'admin') {
+    throw new AppError('Solo un administrador puede crear, editar o archivar productos.', 'FORBIDDEN');
+  }
 }
 
 function notifyMutation(): void {
@@ -51,14 +58,19 @@ function movementDetail(type: MovementType, qty: number, unit: string, reason: s
 }
 
 export async function createProduct(input: ProductInput, actor: Actor): Promise<Product> {
+  assertCanManageProducts(actor);
   const products = await db.products.toArray();
   const code = normalizeCode(input.code);
+  const contentQuantity = roundQty(Number(input.contentQuantity || 0));
+  const contentUnit = contentQuantity > 0 ? (input.contentUnit || '').trim() : '';
   const normalized: ProductInput = {
     ...input,
     code,
     name: input.name.trim(),
     category: input.category.trim(),
     description: (input.description || '').trim(),
+    contentQuantity,
+    contentUnit,
     initialStock: roundQty(input.initialStock ?? 0),
     minStock: input.minStock,
     price: input.price,
@@ -79,6 +91,8 @@ export async function createProduct(input: ProductInput, actor: Actor): Promise<
     category: normalized.category,
     purpose: normalized.purpose,
     unit: normalized.unit,
+    contentQuantity,
+    contentUnit,
     price: normalized.price,
     stock: initialStock,
     minStock: normalized.minStock,
@@ -100,10 +114,11 @@ export async function createProduct(input: ProductInput, actor: Actor): Promise<
       action: 'producto_creado',
       productId: id,
       productName: product.name,
-      detail:
+      detail: `${
         initialStock > 0
           ? `Producto creado con stock inicial de ${formatQty(initialStock)} ${product.unit}`
-          : 'Producto creado sin stock inicial',
+          : 'Producto creado sin stock inicial'
+      }${formatContent(product) ? ` · Contenido: ${formatContent(product)}` : ''}`,
       pending: true,
       isDemo: false,
     },
@@ -125,6 +140,10 @@ export async function createProduct(input: ProductInput, actor: Actor): Promise<
       createdBy: actor.email,
       createdByName: actor.name,
       deviceId,
+      cancelledAt: null,
+      cancelledBy: '',
+      cancelledByName: '',
+      cancelReason: '',
       pending: true,
       isDemo: false,
     };
@@ -160,17 +179,22 @@ export async function updateProduct(
   input: ProductInput,
   actor: Actor,
 ): Promise<{ product: Product; changes: string[] }> {
+  assertCanManageProducts(actor);
   const existing = await db.products.get(productId);
   if (!existing) throw new AppError('El producto ya no existe en este dispositivo.', 'NOT_FOUND');
 
   const products = await db.products.toArray();
   const code = normalizeCode(input.code);
+  const contentQuantity = roundQty(Number(input.contentQuantity || 0));
+  const contentUnit = contentQuantity > 0 ? (input.contentUnit || '').trim() : '';
   const normalized: ProductInput = {
     ...input,
     code,
     name: input.name.trim(),
     category: input.category.trim(),
     description: (input.description || '').trim(),
+    contentQuantity,
+    contentUnit,
   };
   const validationError = validateProductInput(normalized, products, productId);
   if (validationError) throw new AppError(validationError, 'VALIDATION_ERROR');
@@ -182,6 +206,9 @@ export async function updateProduct(
   if (existing.category !== normalized.category) changes.push(`Categoría: ${existing.category} → ${normalized.category}`);
   if (existing.purpose !== normalized.purpose) changes.push(`Finalidad: ${existing.purpose} → ${normalized.purpose}`);
   if (existing.unit !== normalized.unit) changes.push(`Unidad: ${existing.unit} → ${normalized.unit}`);
+  const previousContent = formatContent(existing) || 'Sin contenido';
+  const nextContent = formatContent({ contentQuantity, contentUnit }) || 'Sin contenido';
+  if (previousContent !== nextContent) changes.push(`Contenido: ${previousContent} → ${nextContent}`);
   if (Math.abs(existing.price - normalized.price) > 1e-9) {
     changes.push(`Precio: ${formatMoney(existing.price, currency)} → ${formatMoney(normalized.price, currency)}`);
   }
@@ -203,6 +230,8 @@ export async function updateProduct(
     category: normalized.category,
     purpose: normalized.purpose,
     unit: normalized.unit,
+    contentQuantity,
+    contentUnit,
     price: normalized.price,
     minStock: normalized.minStock,
     updatedAt: timestamp,
@@ -237,6 +266,7 @@ export async function updateProduct(
 }
 
 export async function setProductActive(productId: string, active: boolean, actor: Actor): Promise<Product> {
+  assertCanManageProducts(actor);
   const existing = await db.products.get(productId);
   if (!existing) throw new AppError('El producto ya no existe en este dispositivo.', 'NOT_FOUND');
   if (existing.active === active) return existing;
@@ -334,6 +364,10 @@ export async function registerMovement(input: MovementInput, actor: Actor): Prom
     createdBy: actor.email,
     createdByName: actor.name,
     deviceId,
+    cancelledAt: null,
+    cancelledBy: '',
+    cancelledByName: '',
+    cancelReason: '',
     pending: true,
     isDemo: false,
   };
@@ -367,6 +401,100 @@ export async function registerMovement(input: MovementInput, actor: Actor): Prom
 
   notifyMutation();
   return { movement, product: updatedProduct };
+}
+
+/**
+ * Anula un movimiento registrado (entrada, salida o baja) revirtiendo su efecto en el stock.
+ * El movimiento no se borra: queda marcado como anulado con autor, fecha y motivo para auditoría.
+ */
+export async function cancelMovement(
+  movementId: string,
+  reasonInput: string,
+  actor: Actor,
+): Promise<{ movement: Movement; product: Product }> {
+  const reason = (reasonInput || '').trim().slice(0, 500);
+  if (!reason) {
+    throw new AppError('Indica el motivo de la anulación.', 'VALIDATION_ERROR');
+  }
+  const movement = await db.movements.get(movementId);
+  if (!movement) throw new AppError('El movimiento ya no existe en este dispositivo.', 'NOT_FOUND');
+  if (movement.cancelledAt) throw new AppError('Este movimiento ya fue anulado.', 'ALREADY_CANCELLED');
+
+  const product = await db.products.get(movement.productId);
+  if (!product) throw new AppError('El producto del movimiento ya no existe en este dispositivo.', 'NOT_FOUND');
+  if (!product.active) {
+    throw new AppError(
+      'El producto está archivado. Reactívalo antes de anular sus movimientos.',
+      'PRODUCT_ARCHIVED',
+    );
+  }
+
+  const newStock = roundQty(product.stock - movement.delta);
+  if (newStock < -1e-9) {
+    throw new AppError(
+      `No se puede anular esta ${MOVEMENT_VERB[movement.type].toLowerCase()}: el stock actual de "${product.name}" es ${formatQty(product.stock)} ${product.unit} y se necesitan ${formatQty(movement.quantity)} ${product.unit} para revertirla.`,
+      'INSUFFICIENT_STOCK_TO_CANCEL',
+    );
+  }
+
+  const now = new Date().toISOString();
+  const timestamp = bumpTimestamp(product.updatedAt);
+  const updatedProduct: Product = {
+    ...product,
+    stock: Math.max(0, newStock),
+    updatedAt: timestamp,
+    updatedBy: actor.email,
+    pending: product.isDemo === true || product.pending ? true : product.pending,
+    isDemo: product.isDemo ? false : product.isDemo,
+  };
+  const updatedMovement: Movement = {
+    ...movement,
+    cancelledAt: now,
+    cancelledBy: actor.email,
+    cancelledByName: actor.name,
+    cancelReason: reason,
+    pending: true,
+    isDemo: false,
+  };
+  const verb = MOVEMENT_VERB[movement.type];
+  const activity: Activity = {
+    id: `cancel-${movement.id}`,
+    timestamp: now,
+    actorEmail: actor.email,
+    actorName: actor.name,
+    action: 'movimiento_cancelado',
+    productId: product.id,
+    productName: product.name,
+    detail: `${verb} anulada: ${formatQty(movement.quantity)} ${product.unit} · Motivo: ${reason}${
+      movement.reason ? ` · Motivo original: ${movement.reason}` : ''
+    }`,
+    pending: true,
+    isDemo: false,
+  };
+
+  await db.transaction('rw', [db.products, db.movements, db.activities], async () => {
+    const currentMovement = await db.movements.get(movementId);
+    if (!currentMovement) throw new AppError('El movimiento ya no existe en este dispositivo.', 'NOT_FOUND');
+    if (currentMovement.cancelledAt) throw new AppError('Este movimiento ya fue anulado.', 'ALREADY_CANCELLED');
+    const currentProduct = await db.products.get(movement.productId);
+    if (!currentProduct) throw new AppError('El producto del movimiento ya no existe en este dispositivo.', 'NOT_FOUND');
+    if (!currentProduct.active) {
+      throw new AppError('El producto está archivado. Reactívalo antes de anular sus movimientos.', 'PRODUCT_ARCHIVED');
+    }
+    const reverted = roundQty(currentProduct.stock - currentMovement.delta);
+    if (reverted < -1e-9) {
+      throw new AppError(
+        `No se puede anular: el stock actual de "${currentProduct.name}" no alcanza para revertir el movimiento.`,
+        'INSUFFICIENT_STOCK_TO_CANCEL',
+      );
+    }
+    await db.products.put({ ...updatedProduct, stock: Math.max(0, reverted) });
+    await db.movements.put({ ...updatedMovement, delta: currentMovement.delta });
+    await db.activities.put(activity);
+  });
+
+  notifyMutation();
+  return { movement: updatedMovement, product: updatedProduct };
 }
 
 export async function clearSyncAlerts(): Promise<void> {

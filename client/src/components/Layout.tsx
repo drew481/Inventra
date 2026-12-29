@@ -13,12 +13,14 @@ import {
   Package,
   RefreshCw,
   Settings,
+  ShieldCheck,
   Sun,
   Wifi,
   type LucideIcon,
 } from 'lucide-react';
 import type { PageKey } from '../types';
 import { useApp } from '../context/AppContext';
+import { roleLabel } from '../lib/auth';
 import { APP_VERSION } from '../lib/catalog';
 import { formatRelative, getInitials, pluralize } from '../lib/format';
 import { useTheme } from '../lib/theme';
@@ -30,7 +32,7 @@ interface NavItem {
   icon: LucideIcon;
 }
 
-const ADMIN_NAV: NavItem[] = [
+const STAFF_NAV: NavItem[] = [
   { key: 'panel', label: 'Panel', icon: LayoutDashboard },
   { key: 'inventario', label: 'Inventario', icon: Package },
   { key: 'movimientos', label: 'Movimientos', icon: ArrowLeftRight },
@@ -62,6 +64,8 @@ export function Layout({ page, onNavigate, children }: LayoutProps) {
   const {
     session,
     isAdmin,
+    isWorker,
+    isStaff,
     isGuest,
     online,
     syncing,
@@ -75,14 +79,15 @@ export function Layout({ page, onNavigate, children }: LayoutProps) {
   } = useApp();
   const { theme, toggleTheme } = useTheme();
   /* En modo consulta solo cuentan los cambios de datos que impiden actualizar el catálogo;
-     las actividades de auditoría pendientes son cosa del administrador. */
-  const pendingItems = isAdmin ? pendingCount : pendingDataCount;
+     las actividades de auditoría pendientes son cosa del personal con sesión. */
+  const pendingItems = isStaff ? pendingCount : pendingDataCount;
 
-  const items = isAdmin ? ADMIN_NAV : GUEST_NAV;
+  const items = isStaff ? STAFF_NAV : GUEST_NAV;
   const title = page === 'ajustes' && isGuest ? 'Conexión' : PAGE_TITLES[page];
-  const eyebrow = isAdmin ? 'Administración' : 'Modo consulta';
-  const adminName = session?.role === 'admin' ? session.name : '';
-  const adminEmail = session?.role === 'admin' ? session.email : '';
+  const eyebrow = isAdmin ? 'Administración' : isWorker ? 'Operación' : 'Modo consulta';
+  const staffSession = session && session.role !== 'guest' ? session : null;
+  const staffName = staffSession?.name ?? '';
+  const staffEmail = staffSession?.email ?? '';
 
   const relativeSync = lastSyncAt ? formatRelative(lastSyncAt) : '';
   const relativeLabel =
@@ -108,7 +113,7 @@ export function Layout({ page, onNavigate, children }: LayoutProps) {
         : 'Sin conexión';
     SyncIcon = CloudOff;
     syncTitle = 'Sin conexión. Los datos se guardan en este dispositivo.';
-  } else if (isAdmin && reauthRequired) {
+  } else if (isStaff && reauthRequired) {
     syncTone = 'danger';
     syncText = 'Sesión vencida · Inicia sesión';
     SyncIcon = AlertTriangle;
@@ -131,7 +136,7 @@ export function Layout({ page, onNavigate, children }: LayoutProps) {
 
   const handleSyncClick = () => {
     if (syncing) return;
-    if (isAdmin && reauthRequired) {
+    if (isStaff && reauthRequired) {
       toast('info', 'Inicia sesión nuevamente con conexión. Tus cambios locales siguen guardados.');
       logout();
       return;
@@ -140,8 +145,10 @@ export function Layout({ page, onNavigate, children }: LayoutProps) {
   };
 
   const handleLogout = () => {
+    if (staffSession) {
+      toast('info', `Sesión de ${roleLabel(staffSession.role).toLowerCase()} cerrada.`);
+    }
     logout();
-    toast('info', 'Sesión de administrador cerrada.');
   };
 
   const handleGuestToLogin = () => {
@@ -155,7 +162,7 @@ export function Layout({ page, onNavigate, children }: LayoutProps) {
           <Logo light size={40} subtitle="Inventario inteligente" />
         </div>
 
-        <p className="sidebar-section-label">{isAdmin ? 'Gestión' : 'Consulta'}</p>
+        <p className="sidebar-section-label">{isStaff ? 'Gestión' : 'Consulta'}</p>
         <nav className="sidebar-nav" aria-label="Navegación principal">
           {items.map((item) => {
             const Icon = item.icon;
@@ -183,20 +190,31 @@ export function Layout({ page, onNavigate, children }: LayoutProps) {
             <Eye size={17} />
             <div>
               <strong>Modo consulta</strong>
-              <span>Información de solo lectura. Las acciones están reservadas para administradores.</span>
+              <span>Información de solo lectura. Las acciones están reservadas para administradores y trabajadores.</span>
+            </div>
+          </div>
+        )}
+        {isWorker && (
+          <div className="sidebar-note">
+            <ShieldCheck size={17} />
+            <div>
+              <strong>Cuenta de trabajador</strong>
+              <span>Registra y anula movimientos. La gestión del catálogo y de usuarios es solo para administradores.</span>
             </div>
           </div>
         )}
 
         <div className="sidebar-account">
           <div className="sidebar-user">
-            <span className="avatar">{isAdmin ? getInitials(adminName) : <Eye size={18} />}</span>
+            <span className="avatar">{staffSession ? getInitials(staffName) : <Eye size={18} />}</span>
             <div className="sidebar-user-copy">
-              <strong>{isAdmin ? adminName : 'Invitado'}</strong>
-              <span>{isAdmin ? adminEmail : 'Vista de consulta'}</span>
+              <strong>{staffSession ? staffName : 'Invitado'}</strong>
+              <span>
+                {staffSession ? `${roleLabel(staffSession.role)} · ${staffEmail}` : 'Vista de consulta'}
+              </span>
             </div>
           </div>
-          {isAdmin ? (
+          {isStaff ? (
             <button type="button" className="sidebar-action" onClick={handleLogout} title="Cerrar sesión" aria-label="Cerrar sesión">
               <LogOut size={18} />
             </button>
@@ -205,8 +223,8 @@ export function Layout({ page, onNavigate, children }: LayoutProps) {
               type="button"
               className="sidebar-action"
               onClick={handleGuestToLogin}
-              title="Iniciar sesión como administrador"
-              aria-label="Iniciar sesión como administrador"
+              title="Iniciar sesión"
+              aria-label="Iniciar sesión"
             >
               <LogIn size={18} />
             </button>
@@ -252,11 +270,11 @@ export function Layout({ page, onNavigate, children }: LayoutProps) {
             <button
               type="button"
               className="icon-btn topbar-icon only-mobile"
-              onClick={isAdmin ? handleLogout : handleGuestToLogin}
-              title={isAdmin ? 'Cerrar sesión' : 'Iniciar sesión como administrador'}
-              aria-label={isAdmin ? 'Cerrar sesión' : 'Iniciar sesión como administrador'}
+              onClick={isStaff ? handleLogout : handleGuestToLogin}
+              title={isStaff ? 'Cerrar sesión' : 'Iniciar sesión'}
+              aria-label={isStaff ? 'Cerrar sesión' : 'Iniciar sesión'}
             >
-              {isAdmin ? <LogOut size={19} /> : <LogIn size={19} />}
+              {isStaff ? <LogOut size={19} /> : <LogIn size={19} />}
             </button>
           </div>
         </header>
